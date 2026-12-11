@@ -1,0 +1,4 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "instructions": ["TEAM_PLAN.md", "docs/visions/hermes3d-team.md"]
+}

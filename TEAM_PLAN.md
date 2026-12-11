@@ -1,0 +1,84 @@
+# Hermes3D Team Plan
+
+> Team Leader = main thread (this OpenCode session). Subagent members = department agents below.
+> Basis: Yggdrasil skill at `E:/packed/elegant-ui-motion/yggdrasil/SKILL.md` (3-phase process, 6 areas, 58 bundles, Honey protocol) + Hermes3D `docs/hierarchy-and-teams-spec.md`.
+> Blueprint: `docs/visions/hermes3d-team.md`
+
+```mermaid
+graph TD
+    User([User — owner]) --> Leader[Team Leader — main thread · executive]
+    Leader --> S[strategy/product-manager · manager]
+    Leader --> A[architecture/architect · lead]
+    Leader --> G[agents/agent-architect · lead]
+    Leader --> E[experience/experience-lead · lead]
+    Leader --> Q[verification/qa-lead · manager — QA gate]
+    S --> S1[strategy/roadmap-analyst · member]
+    A --> A1[architecture/platform-engineer · member]
+    G --> G1[agents/gateway-engineer · member]
+    E --> E1[experience/threejs-engineer · member]
+    E --> E2[experience/pixel-office-engineer · member]
+    Q --> Q1[verification/code-reviewer · contractor]
+    Q --> Q2[verification/test-engineer · member]
+    A1 -. review .-> Q1
+    G1 -. review .-> Q1
+    E1 -. review .-> Q1
+    Q1 --> Q
+    Q -. ready / not-ready .-> Leader
+```
+
+## Departments
+
+| Department | Yggdrasil area | Bundle (verified local) | Lead | Members |
+|---|---|---|---|---|
+| strategy | Strategy & Market | agentic-bundle-aas-ai-product-evaluation-ops | strategy/product-manager | strategy/roadmap-analyst |
+| architecture | Architecture & Scale | agentic-bundle-architecture-design | architecture/architect | architecture/platform-engineer |
+| agents | Agent Systems | agentic-bundle-agent-architect | agents/agent-architect | agents/gateway-engineer |
+| experience | User Experience | agentic-bundle-web-designer | experience/experience-lead | experience/threejs-engineer, experience/pixel-office-engineer |
+| verification | Engineering & Verification | agentic-bundle-aas-qa-test-automation | verification/qa-lead | verification/code-reviewer, verification/test-engineer |
+| revenue | Revenue Model | — | **HOLD** | No department until monetization is a real goal. Hermes3D is an MIT open-source frontend; inventing billing now would be padding. |
+
+Agent definitions: `.opencode/agents/<department>/<role>.md` (IDs are the nested paths, e.g. `verification/code-reviewer`). Mode: subagent, inherit session model, cannot spawn subagents.
+
+## Dispatch protocol (Team Leader rules)
+
+1. Leader decomposes user request → assigns ONE department lead per workstream (parallel across departments, sequential inside one).
+2. Leads/members work only in their owned paths (see each agent file). Cross-department handoff goes through the Leader, never peer-to-peer edits.
+3. Workers: minimum code satisfying spec + exact metrics. Reviewers: `id · severity · file:line · one-line fix`, never suppressed.
+4. QA gate: verification/qa-lead signs ready only after lint + typecheck + `test -- --run` + smoke evidence. Leader re-verifies before reporting done.
+5. No commit/push without user approval. No .env edits, no token logging, no backend edits (gateway protocol is external).
+
+## Operating cycle
+
+Standup (Leader → leads) → Plan (strategy/architecture) → Build (members) → Review (code-reviewer) → QA gate (qa-lead) → Leader verifies + reports.
+
+Demo loop for seeing the team's product: `npm run demo-gateway` (ws://localhost:18789) + `npm run dev` (http://localhost:3000), connect Studio as Demo backend.
+
+## Sprint 1 (from department scouts, 2026 — foundations first)
+
+1. verification: publish exact known-red baseline in `AGENTS.md`; add `test:ci`/`verify` scripts. **Evidence-corrected (2026-12-11 measured runs):** the scout premise was wrong — `agentChatPanel-*.test.ts` passes (5 files/28 tests, `onOpenSettings` is a current prop) and `RetroOffice3D.tsx` lints clean, so no fixes were needed there; the sole full-suite failure was `colorSemanticsGuard` (fixed by experience, Sprint 1 fix pass).
+2. strategy: canonicalize docs (retire docs/office_sys duplicates), spec status ledger, reconcile VISION/roadmap/office-systems-roadmap. **DONE (2026-12-11):** ledger in `docs/spec-status.md`; priority reconciliation in `docs/roadmap.md`; divergent office_sys roadmap ported into canonical appendix and stubbed.
+3. architecture: JS/TS settings parity tests; atomic settings writes; hermes-agent profile round-trip fix.
+4. agents: adapter contract honesty (unsupported_method, handleMethod export for hermes adapter); harden /api/runtime/custom SSRF surface.
+5. experience: builder-disconnect proof test + wiring decision; 2D parity for meeting/QA stations.
+
+## Using the team in OpenCode
+
+Ask the main thread e.g.: "Have verification/code-reviewer review the agents department changes" or "Dispatch architecture/platform-engineer to fix X". New sessions in E:\\3d load TEAM_PLAN.md via .opencode/opencode.jsonc instructions.
+
+## Scope boundaries
+
+- Not building: billing/revenue department (Hold), backend/Hermes itself, automatic org-chart optimization in the 3D office (that is the separate spec-only hierarchy feature — Sprint 2 candidate: implement OfficeTeam/AgentHierarchyProfile mirroring this plan in the office UI).
+- Router suggestions rejected with reason: agentic-bundle-azure-ai-cloud (no Azure in stack), agentic-bundle-aas-web-app-builder folded into architecture as secondary Next.js reference instead of its own department.
+
+## Sprint 1.5 + Sprint 2 (completed 2026-12-11)
+
+- agents: bounded streaming response cap, manual-redirect 502 + client redirect:manual, manual 30s timeout (Node 20 safe), raw-body 1MiB cap before parse, distinct empty-allowlist 403 guidance, adapter fake-success mutating stubs -> unsupported_method, editor lead/manager selects.
+- architecture: URL-scoped token fallback, JS/TS settings parity (profiles/lastKnownGood/env/case/default port), coordinator carries hierarchy, hierarchy caps + derived membership + reports-to cycle validation, quarantine chmod 0600.
+- experience: 2D meeting works for non-main gateways, 2D standup arrivals reporting, 2D QA click via qa_terminal, 2D hierarchy nameplate labels, canCallMeetings standup gate (3 entry points), hierarchy save via coordinator with force-refetch-before-save, lead/manager persisted onto teams.
+- strategy: spec-status hierarchy row updated with evidence, CHANGELOG Unreleased (breaking allowlist semantics documented).
+
+### Remaining follow-ups (owned, not hidden)
+- 2D standup board/immersive screens (3D-only today); 2D QA dismiss semantics.
+- Hierarchy canDelegate/canApprove display-only (standup gate enforced; delegation/approval enforcement is a later slice).
+- Builder map wiring (docs/office-builder-decision.md recommendation B now, A as ADR-gated Sprint 3).
+- Streaming response cap: bounded reader (cap + one chunk retained).
