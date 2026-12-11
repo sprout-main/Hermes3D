@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Breaking changes
+
+- Custom-runtime allowlist: bare `host` entries now match the scheme default port only (80 for http, 443 for https); non-default ports must be listed explicitly as `host:port` (`src/app/api/runtime/custom/route.ts`).
+- Custom-runtime: an empty allowlist now fails closed with 403 in development unless `CUSTOM_RUNTIME_ALLOW_OPEN=1`; production always requires a configured allowlist.
+- Gateway adapters: unknown methods now return an `unsupported_method` error instead of fake success (`server/demo-gateway-adapter.js`, `server/hermes-gateway-adapter.js`).
+
+### Changed
+
+- Custom-runtime proxy caps/timeout: 1 MiB max request body, 5 MiB max streaming response, 30s upstream timeout (`src/app/api/runtime/custom/route.ts`).
+
+### Added
+
+- Hierarchy V1: `OfficeTeam`/`AgentHierarchyProfile` types, normalization, and persistence (`src/lib/office/hierarchy.ts`, `hierarchy` field in `src/lib/studio/settings.ts`), OfficeScreen load/save, RetroOffice3D role/team subtitle, and the AgentEditorModal hierarchy panel. Enforcement partial — standup gate only; delegation/approval flags display-only.
+- 2D pixel office parity: meeting and QA stations plus standup arrival reporting (`src/features/pixel-office/PixelOffice2D.tsx`, `src/features/pixel-office/sim/agentSimulation.ts`, `src/features/pixel-office/PixelSceneBridge.ts`).
+
+### Fixed
+
+- Studio settings writes are atomic (temp file + rename) and corrupt settings files are quarantined with defaults returned (`src/lib/studio/settings-store.ts`).
+- `hermes-agent` profile now round-trips through settings normalization/merge instead of being dropped (`src/lib/studio/settings.ts`).
+- Color semantics guard: raw amber hue utilities removed from `GatewayConnectScreen.tsx` (`src/features/agents/components/GatewayConnectScreen.tsx`).
+
 ## [0.1.4] - 2026-04-23
 
 Runtime Profiles, Multi-Floor Offices, Remote Collaboration, and Diagnostics.
@@ -9,7 +32,7 @@ This release converges the runtime-profiles, office-systems, hermes3doctor, and 
 ### Added
 
 - Named runtime profiles for `hermes`, `demo`, `local`, `hermes3d`, and `custom` backends, each storing its own URL and token in Studio settings instead of a single global pair (`docs/runtime-profiles.md`, `src/lib/runtime/*`).
-- Multi-floor office runtime model with one runtime binding per floor and persistent per-floor state, including `lobby`, `hermes-ground`, `hermes-first`, `local-runtime`, `hermes3d-runtime`, `custom-second`, `training`, `traders-floor`, and `campus` (`src/lib/office/floors.ts`, `docs/office_sys/multi-floor-runtime-architecture.md`).
+- Multi-floor office runtime model with one runtime binding per floor and persistent per-floor state, including `lobby`, `hermes-ground`, `hermes-first`, `local-runtime`, `hermes3d-runtime`, `custom-second`, `training`, `traders-floor`, and `campus` (`src/lib/office/floors.ts`, `docs/integrations/runtime-profile-architecture.md`).
 - Floor roster persistence and a floor navigation HUD for moving between runtime-backed floors in a single session (`src/lib/office/floorRoster.ts`, `src/features/office/components/OfficeFloorNav.tsx`, `src/features/office/hooks/useOfficeFloorRuntimePersistence.ts`).
 - Remote office messaging API for cross-office direct messages with structured assistant-history reply resolution (`src/app/api/office/remote-message/route.ts`).
 - Remote office handoff API for sending task / context / deliverables / acceptance criteria to a remote agent through the runtime layer (`src/app/api/office/remote-handoff/route.ts`, `src/lib/runtime/agentMessaging.ts`).

@@ -34,7 +34,7 @@ describe("server studio upstream gateway settings", () => {
     expect(settings.token).toBe("tok");
   });
 
-  it("keeps a configured url and fills token from hermes.json when missing", async () => {
+  it("keeps a configured remote url and does not fill token from hermes.json (CR2-05 URL-scoped fallback)", async () => {
     tempDir = makeTempDir("studio-upstream-url-keep");
     process.env.HERMES_STATE_DIR = tempDir;
 
@@ -53,6 +53,7 @@ describe("server studio upstream gateway settings", () => {
     const { loadUpstreamGatewaySettings } = await import("../../server/studio-settings");
     const settings = loadUpstreamGatewaySettings(process.env);
     expect(settings.url).toBe("ws://gateway.example:18789");
-    expect(settings.token).toBe("tok-local");
+    // Remote custom URL must not receive the local hermes token (origin+path mismatch).
+    expect(settings.token).toBe("");
   });
 });

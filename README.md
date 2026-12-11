@@ -253,7 +253,9 @@ Common environment variables:
 - `HOST` and `PORT` control the Studio server bind address and port.
 - `STUDIO_ACCESS_TOKEN` protects Studio when binding to a public host.
 - `UPSTREAM_ALLOWLIST` restricts which upstream gateway hosts Studio may proxy to. Set this in production.
-- `CUSTOM_RUNTIME_ALLOWLIST` restricts which hosts `/api/runtime/custom` may fetch. If unset, it falls back to `UPSTREAM_ALLOWLIST`.
+- `CUSTOM_RUNTIME_ALLOWLIST` restricts which hosts `/api/runtime/custom` may fetch. If unset, it falls back to `UPSTREAM_ALLOWLIST`. Entries are comma-separated `host:port` (or bracketed IPv6 `[host]:port`); a bare `host` binds only to the scheme default port (`80` for `http`/`ws`, `443` for `https`/`wss`), so list `host:port` explicitly for non-default ports.
+- If the allowlist (after fallback) is empty, `/api/runtime/custom` fails closed (`403`). The only exception is the explicit opt-in `CUSTOM_RUNTIME_ALLOW_OPEN=1` outside production; production always requires a configured allowlist and stays denied when it is empty.
+- `/api/runtime/custom` caps proxied request bodies at 1MiB and upstream responses at 5MiB (oversize responses return `502` without forwarding the body), and upstream fetches time out after 30s.
 - `NEXT_PUBLIC_GATEWAY_URL` provides the default upstream gateway URL when Studio settings are empty. **Note:** this is a build-time variable — changes require `npm run build` to take effect.
 - `HERMES3D_GATEWAY_URL` and `HERMES3D_GATEWAY_TOKEN` provide a runtime alternative to `NEXT_PUBLIC_GATEWAY_URL` that takes effect on server restart without a rebuild.
 - `HERMES3D_GATEWAY_ADAPTER_TYPE` can pair with `HERMES3D_GATEWAY_URL` to mark those runtime defaults as `hermes`, `demo`, `local`, `hermes3d`, or `custom`.

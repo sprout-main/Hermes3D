@@ -298,7 +298,7 @@ export const buildHermesHqMap = (): PixelOfficeMap => {
     obj("server_rack", 48, 26),
     obj("server_rack", 50, 26),
     obj("server_rack", 52, 26),
-    obj("desk_monitor", 47, 31),
+    obj("qa_terminal", 47, 31),
     obj("chair", 47, 32, false),
     obj("lamp", 52, 37),
   ];

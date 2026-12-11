@@ -25,9 +25,10 @@ Hermes3D is a Next.js 16 frontend (TypeScript, React 19, Three.js, Phaser) for t
 
 ### Lint, typecheck, and tests
 
-- `npm run lint` — ESLint. The codebase has a small number of pre-existing warnings and one pre-existing error (in `RetroOffice3D.tsx`).
-- `npm run typecheck` — `tsc --noEmit`. Pre-existing type errors exist in some test files (`agentChatPanel-*.test.ts`) due to a stale `onOpenSettings` prop.
-- `npm run test -- --run` — Vitest unit tests (use `--run` for single-run mode). A few pre-existing failures exist.
+- `npm run lint` — ESLint. Baseline 2026-12-11: passes (exit 0) with 0 errors and 9 warnings (`AgentChatPanel.tsx`, `AgentsPageScreen.tsx`, `OfficeScreen.tsx` x5, `JukeboxPanel.tsx`, `GatewayClient.ts`). No `RetroOffice3D.tsx` error was present in that run (the file lints clean on its own); any new `RetroOffice3D.tsx` lint error is owned by the experience department.
+- `npm run typecheck` — `tsc --noEmit`. Baseline 2026-12-11: passes (exit 0), including `agentChatPanel-*.test.ts` — `onOpenSettings` is a current optional prop of `AgentChatPanelProps` in `src/features/agents/components/AgentChatPanel.tsx`, not a stale prop.
+- `npm run test:ci` — Vitest unit tests in single-run mode (`vitest run`; `npm run test -- --run` is equivalent). Baseline 2026-12-11 (full `npx vitest run`): 183 of 184 test files passed, 1223 of 1224 tests passed; the only failure is `tests/unit/colorSemanticsGuard.test.ts` > "blocks raw hue utility classes in color-owned UI files" (4 amber-class offenders in `GatewayConnectScreen.tsx`). The `agentChatPanel-*.test.ts` subset passes: 5 files, 28 tests.
+- `npm run verify` — runs `lint`, then `typecheck`, then `test:ci`, then `smoke:dev-server`.
 - `npm run e2e` — Playwright E2E tests; requires `npx playwright install` first.
 - `npm run smoke:dev-server` — starts the dev server on a random port and verifies HTTP response.
 

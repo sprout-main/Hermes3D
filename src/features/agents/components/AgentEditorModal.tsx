@@ -8,6 +8,7 @@ import {
   Database,
   FileText,
   HeartPulse,
+  Network,
   Palette,
   Shield,
   Trash2,
@@ -23,8 +24,16 @@ import type { GatewayClient } from "@/lib/gateway/GatewayClient";
 import type { AgentFileName } from "@/lib/agents/agentFiles";
 import { AGENT_FILE_META } from "@/lib/agents/agentFiles";
 import { renameGatewayAgent } from "@/lib/gateway/agentConfig";
+import {
+  DEFAULT_OFFICE_TEAMS,
+  hierarchyFlagsForRole,
+  profileForRole,
+  type AgentHierarchyProfile,
+  type OfficeHierarchyRole,
+  type OfficeHierarchyState,
+} from "@/lib/office/hierarchy";
 
-export type AgentEditorSection = "avatar" | AgentFileName;
+export type AgentEditorSection = "avatar" | "hierarchy" | AgentFileName;
 
 type AgentEditorModalProps = {
   open: boolean;
@@ -37,6 +46,8 @@ type AgentEditorModalProps = {
   onRename?: (agentId: string, name: string) => Promise<boolean>;
   onDelete?: (agentId: string) => Promise<void> | void;
   onNavigateAgent?: (agentId: string, section: AgentEditorSection) => void;
+  hierarchyState?: OfficeHierarchyState | null;
+  onHierarchySave?: (profile: AgentHierarchyProfile) => Promise<void> | void;
 };
 
 const menuButtonClassName =
@@ -59,6 +70,12 @@ const editorSections: Array<{
     label: "Avatar",
     hint: "Office appearance.",
     icon: Palette,
+  },
+  {
+    id: "hierarchy",
+    label: "Hierarchy",
+    hint: "Role, team, and reporting line.",
+    icon: Network,
   },
   {
     id: "SOUL.md",
@@ -98,6 +115,232 @@ const editorSections: Array<{
   },
 ];
 
+const HIERARCHY_ROLES: readonly OfficeHierarchyRole[] = [
+  "owner",
+  "executive",
+  "manager",
+  "lead",
+  "member",
+  "contractor",
+  "intern",
+];
+
+const hierarchySelectClassName =
+  "w-full rounded-md border border-border/50 bg-background/60 px-2.5 py-1.5 text-sm text-foreground";
+
+/** Compact hierarchy assignment section: local draft, flags derived from role. */
+const HierarchyAssignmentPanel = ({
+  agent,
+  agents,
+  hierarchyState,
+  onCancel,
+  onSave,
+}: {
+  agent: AgentState;
+  agents: AgentState[];
+  hierarchyState: OfficeHierarchyState;
+  onCancel: () => void;
+  onSave: (profile: AgentHierarchyProfile) => Promise<void> | void;
+}) => {
+  const existingProfile = hierarchyState.byAgentId[agent.agentId] ?? null;
+  const [role, setRole] = useState<OfficeHierarchyRole>(
+    existingProfile?.role ?? "member",
+  );
+  const [teamId, setTeamId] = useState(existingProfile?.teamId ?? "");
+  const [reportsToAgentId, setReportsToAgentId] = useState(
+    existingProfile?.reportsToAgentId ?? "",
+  );
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const flags = hierarchyFlagsForRole(role);
+  const teams =
+    hierarchyState.teams.length > 0 ? hierarchyState.teams : DEFAULT_OFFICE_TEAMS;
+  const selectedTeam = teams.find((team) => team.id === teamId) ?? null;
+  const [leadAgentId, setLeadAgentId] = useState(
+    selectedTeam?.leadAgentId ?? "",
+  );
+  const [managerAgentId, setManagerAgentId] = useState(
+    selectedTeam?.managerAgentId ?? "",
+  );
+  const flagRows: Array<{ label: string; value: boolean }> = [
+    { label: "Delegate", value: flags.canDelegate },
+    { label: "Review", value: flags.canReview },
+    { label: "Approve", value: flags.canApprove },
+    { label: "Call meetings", value: flags.canCallMeetings },
+  ];
+
+  const handleSave = async () => {
+    if (saving) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const baseProfile = profileForRole(agent.agentId, role, {
+        teamId: teamId || null,
+        reportsToAgentId: reportsToAgentId || null,
+        // Clearing the team clears the department too (CR2-13): never fall
+        // back to a stale existing departmentId.
+        departmentId: selectedTeam?.departmentId ?? null,
+      });
+      // Lead/manager ride the existing save payload (CR2-14).
+      const profile = {
+        ...baseProfile,
+        leadAgentId: leadAgentId || null,
+        managerAgentId: managerAgentId || null,
+      } as AgentHierarchyProfile & {
+        leadAgentId: string | null;
+        managerAgentId: string | null;
+      };
+      await onSave(profile);
+      onCancel();
+    } catch (err) {
+      setSaveError(
+        err instanceof Error ? err.message : "Failed to save hierarchy.",
+      );
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto p-6">
+      <div className="font-mono text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+        Hierarchy
+      </div>
+      <div className="mt-1 text-sm text-muted-foreground">
+        Role, team, and reporting line for {agent.name}. Authority flags are
+        derived from the role.
+      </div>
+      <div className="mt-5 grid max-w-md gap-4">
+        <label className="grid gap-1.5" htmlFor="hierarchy-role">
+          <span className="text-xs font-medium text-foreground">Role</span>
+          <select
+            id="hierarchy-role"
+            className={hierarchySelectClassName}
+            value={role}
+            onChange={(event) =>
+              setRole(event.target.value as OfficeHierarchyRole)
+            }
+          >
+            {HIERARCHY_ROLES.map((roleOption) => (
+              <option key={roleOption} value={roleOption}>
+                {roleOption}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="grid gap-1.5" htmlFor="hierarchy-team">
+          <span className="text-xs font-medium text-foreground">Team</span>
+          <select
+            id="hierarchy-team"
+            className={hierarchySelectClassName}
+            value={teamId}
+            onChange={(event) => {
+              const nextTeamId = event.target.value;
+              setTeamId(nextTeamId);
+              const nextTeam =
+                teams.find((team) => team.id === nextTeamId) ?? null;
+              setLeadAgentId(nextTeam?.leadAgentId ?? "");
+              setManagerAgentId(nextTeam?.managerAgentId ?? "");
+            }}
+          >
+            <option value="">None</option>
+            {teams.map((team) => (
+              <option key={team.id} value={team.id}>
+                {team.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="grid gap-1.5" htmlFor="hierarchy-team-lead">
+          <span className="text-xs font-medium text-foreground">Team lead</span>
+          <select
+            id="hierarchy-team-lead"
+            className={hierarchySelectClassName}
+            value={leadAgentId}
+            onChange={(event) => setLeadAgentId(event.target.value)}
+          >
+            <option value="">None</option>
+            {agents.map((entry) => (
+              <option key={entry.agentId} value={entry.agentId}>
+                {entry.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="grid gap-1.5" htmlFor="hierarchy-team-manager">
+          <span className="text-xs font-medium text-foreground">Team manager</span>
+          <select
+            id="hierarchy-team-manager"
+            className={hierarchySelectClassName}
+            value={managerAgentId}
+            onChange={(event) => setManagerAgentId(event.target.value)}
+          >
+            <option value="">None</option>
+            {agents.map((entry) => (
+              <option key={entry.agentId} value={entry.agentId}>
+                {entry.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="grid gap-1.5" htmlFor="hierarchy-reports-to">
+          <span className="text-xs font-medium text-foreground">Reports to</span>
+          <select
+            id="hierarchy-reports-to"
+            className={hierarchySelectClassName}
+            value={reportsToAgentId}
+            onChange={(event) => setReportsToAgentId(event.target.value)}
+          >
+            <option value="">None</option>
+            {agents
+              .filter((entry) => entry.agentId !== agent.agentId)
+              .map((entry) => (
+                <option key={entry.agentId} value={entry.agentId}>
+                  {entry.name}
+                </option>
+              ))}
+          </select>
+        </label>
+        <div className="rounded-md border border-border/50 bg-background/40 px-3 py-2.5">
+          <div className="text-xs font-medium text-foreground">
+            Authority (derived, read-only)
+          </div>
+          <dl className="mt-2 grid grid-cols-2 gap-1.5 text-xs text-muted-foreground">
+            {flagRows.map((row) => (
+              <div key={row.label} className="flex items-center justify-between gap-2">
+                <dt>{row.label}</dt>
+                <dd className="font-medium text-foreground">
+                  {row.value ? "Yes" : "No"}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+        {saveError ? (
+          <div className="text-xs text-red-500">{saveError}</div>
+        ) : null}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleSave()}
+            disabled={saving}
+            className="rounded-md border border-primary/50 bg-primary/15 px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-primary/25 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {saving ? "Saving…" : "Save hierarchy"}
+          </button>
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={saving}
+            className="rounded-md border border-border/50 bg-background/40 px-3 py-1.5 text-xs text-foreground transition-colors hover:border-border hover:bg-background/70 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 export const AgentEditorModal = ({
   open,
   client,
@@ -109,6 +352,8 @@ export const AgentEditorModal = ({
   onRename,
   onDelete,
   onNavigateAgent,
+  hierarchyState = null,
+  onHierarchySave,
 }: AgentEditorModalProps) => {
   const [activeSection, setActiveSection] = useState<AgentEditorSection>(initialSection);
   const activeAgentIndex = agents.findIndex((entry) => entry.agentId === agent.agentId);
@@ -228,7 +473,22 @@ export const AgentEditorModal = ({
           </aside>
 
           <section className="flex min-w-0 flex-1 flex-col">
-            {activeSection === "avatar" ? (
+            {activeSection === "hierarchy" ? (
+              hierarchyState && onHierarchySave ? (
+                <HierarchyAssignmentPanel
+                  key={agent.agentId}
+                  agent={agent}
+                  agents={agents}
+                  hierarchyState={hierarchyState}
+                  onCancel={onClose}
+                  onSave={onHierarchySave}
+                />
+              ) : (
+                <div className="flex h-full items-center justify-center p-8 text-sm text-muted-foreground">
+                  Hierarchy settings are unavailable for this agent.
+                </div>
+              )
+            ) : activeSection === "avatar" ? (
               <AgentAvatarEditorPanel
                 agentId={agent.agentId}
                 agentName={agent.name}

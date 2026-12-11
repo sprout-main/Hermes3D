@@ -12,7 +12,11 @@ import {
   spriteHeight,
   spriteWidth,
 } from "@/features/pixel-office/art";
-import type { PixelSceneBridge } from "@/features/pixel-office/PixelSceneBridge";
+import {
+  pixelInteractiveStationKindForObjectKind,
+  resolvePixelStandupArrivedAgentIds,
+  type PixelSceneBridge,
+} from "@/features/pixel-office/PixelSceneBridge";
 import {
   createPixelSimulation,
   JANITOR_ID,
@@ -61,6 +65,7 @@ type AgentVisual = {
   overlay: Phaser.GameObjects.Container;
   nameBg: Phaser.GameObjects.Graphics;
   nameText: Phaser.GameObjects.Text;
+  hierarchyText: Phaser.GameObjects.Text;
   statusDot: Phaser.GameObjects.Arc;
   bubbleBg: Phaser.GameObjects.Graphics;
   bubbleText: Phaser.GameObjects.Text;
@@ -71,6 +76,7 @@ type AgentVisual = {
   bubbleChangedAt: number;
   lastStatus: string;
   lastName: string;
+  lastHierarchy: string;
   seed: string;
 };
 
@@ -93,6 +99,7 @@ export const createPixelOfficeScene = (params: {
     private animClock = 0;
     private dragStart: { x: number; y: number; sx: number; sy: number } | null = null;
     private dragDistance = 0;
+    private lastStandupArrivalsKey = "";
 
     constructor() {
       super("pixel-office-scene");
@@ -109,6 +116,7 @@ export const createPixelOfficeScene = (params: {
       this.events.once(PhaserLib.Scenes.Events.SHUTDOWN, () => {
         this.visuals.clear();
         this.sim = null;
+        this.lastStandupArrivalsKey = "";
       });
     }
 
@@ -123,6 +131,19 @@ export const createPixelOfficeScene = (params: {
         cleaningActive: state.cleaningActive,
       });
       this.syncAgents(poses);
+      // Report standup arrivals like the 3D renderer: the sim tick is the
+      // poll, and the bridge callback fires only when the arrived set changes.
+      const arrivedAgentIds = resolvePixelStandupArrivedAgentIds({
+        poses,
+        stations: map.stations,
+        standupActive: Boolean(state.standupActive),
+        participantOrder: state.standupParticipantOrder ?? null,
+      });
+      const arrivalsKey = arrivedAgentIds.join("|");
+      if (arrivalsKey !== this.lastStandupArrivalsKey) {
+        this.lastStandupArrivalsKey = arrivalsKey;
+        bridge.callbacks.onStandupArrivalsChange?.(arrivedAgentIds);
+      }
     }
 
     // -------------------------------------------------------------------
@@ -185,8 +206,8 @@ export const createPixelOfficeScene = (params: {
         // Flat decor stays under everything that walks over it.
         const flat = object.kind === "rug" || object.kind === "flower";
         image.setDepth(flat ? 1 : bottomY);
-        if (object.kind === "jukebox" || object.kind === "kanban_board") {
-          const stationKind = object.kind === "jukebox" ? "jukebox" : "kanban";
+        const stationKind = pixelInteractiveStationKindForObjectKind(object.kind);
+        if (stationKind) {
           image.setInteractive({ useHandCursor: true });
           image.on("pointerover", () => image.setTint(0xbfe8ff));
           image.on("pointerout", () => image.clearTint());
@@ -373,7 +394,13 @@ export const createPixelOfficeScene = (params: {
           visual = this.createVisual(pose.id, input?.name ?? "Janitor");
           this.visuals.set(pose.id, visual);
         }
-        this.updateVisual(visual, pose, input, state.bubbleTextByAgentId[pose.id] ?? "");
+        this.updateVisual(
+          visual,
+          pose,
+          input,
+          state.bubbleTextByAgentId[pose.id] ?? "",
+          state.hierarchyLabelByAgentId?.[pose.id] ?? "",
+        );
       }
 
       for (const [id, visual] of this.visuals) {
@@ -404,6 +431,14 @@ export const createPixelOfficeScene = (params: {
       });
       nameText.setResolution(4);
       nameText.setOrigin(0.5, 0.5);
+      const hierarchyText = this.add.text(0, 0, "", {
+        fontFamily: "system-ui, sans-serif",
+        fontSize: "11px",
+        color: "#8ab4ff",
+      });
+      hierarchyText.setResolution(4);
+      hierarchyText.setOrigin(0.5, 0.5);
+      hierarchyText.setVisible(false);
       const statusDot = this.add.circle(0, 0, 4, 0x4ade80);
       const bubbleBg = this.add.graphics();
       const bubbleText = this.add.text(0, 0, "", {
@@ -437,6 +472,7 @@ export const createPixelOfficeScene = (params: {
       const overlay = this.add.container(0, 0, [
         nameBg,
         nameText,
+        hierarchyText,
         statusDot,
         bubbleBg,
         bubbleText,
@@ -452,6 +488,7 @@ export const createPixelOfficeScene = (params: {
         overlay,
         nameBg,
         nameText,
+        hierarchyText,
         statusDot,
         bubbleBg,
         bubbleText,
@@ -462,6 +499,7 @@ export const createPixelOfficeScene = (params: {
         bubbleChangedAt: -BUBBLE_LINGER_MS,
         lastStatus: "",
         lastName: name,
+        lastHierarchy: "",
         seed: id,
       };
     }
@@ -494,6 +532,7 @@ export const createPixelOfficeScene = (params: {
       pose: PixelAgentPose,
       input: { name: string; status: string; thinking: boolean; awaitingApproval: boolean } | null,
       bubble: string,
+      hierarchyLabel: string,
     ) {
       visual.container.setPosition(pose.x, pose.y + TILE / 2 - 1);
       visual.container.setDepth(pose.y + TILE / 2);
@@ -513,12 +552,22 @@ export const createPixelOfficeScene = (params: {
         visual.lastStatus = status;
         visual.nameText.setText(name.length > 16 ? `${name.slice(0, 15)}…` : name);
       }
-      const plateWidth = visual.nameText.width + 26;
-      const plateHeight = 20;
+      // CR2-15: hierarchy second line under the name when present; the
+      // plate grows to fit it (name up, hierarchy down).
+      const hierarchy = hierarchyLabel.trim();
+      if (hierarchy !== visual.lastHierarchy) {
+        visual.lastHierarchy = hierarchy;
+        visual.hierarchyText.setText(hierarchy);
+      }
+      visual.hierarchyText.setVisible(hierarchy.length > 0);
+      const plateWidth =
+        Math.max(visual.nameText.width, visual.hierarchyText.width) + 26;
+      const plateHeight = hierarchy.length > 0 ? 36 : 20;
       visual.nameBg.clear();
       visual.nameBg.fillStyle(0x11131c, 0.82);
       visual.nameBg.fillRoundedRect(-plateWidth / 2, -plateHeight / 2, plateWidth, plateHeight, 8);
-      visual.nameText.setPosition(5, 0);
+      visual.nameText.setPosition(5, hierarchy.length > 0 ? -8 : 0);
+      visual.hierarchyText.setPosition(5, 10);
       visual.statusDot.setPosition(-plateWidth / 2 + 9, 0);
       visual.statusDot.setFillStyle(STATUS_DOT_COLOR[status] ?? 0x9ca3af);
       if (status === "working") {

@@ -40,6 +40,7 @@ Please report issues related to:
 ## Deployment Notes
 
 - In production, set `UPSTREAM_ALLOWLIST` for the Studio gateway proxy.
-- In production, set `CUSTOM_RUNTIME_ALLOWLIST` if you use `/api/runtime/custom`. If unset, it falls back to `UPSTREAM_ALLOWLIST`.
-- Empty allowlists are intended for local development only.
+- In production, set `CUSTOM_RUNTIME_ALLOWLIST` if you use `/api/runtime/custom`. If unset, it falls back to `UPSTREAM_ALLOWLIST`. Entries are comma-separated `host:port` (or bracketed IPv6 `[host]:port`); a bare `host` binds only to the scheme default port (`80` for `http`/`ws`, `443` for `https`/`wss`), so use `host:port` for non-default ports.
+- An empty allowlist fails closed for `/api/runtime/custom` (`403`) except with the explicit `CUSTOM_RUNTIME_ALLOW_OPEN=1` opt-in outside production; production always requires a configured allowlist and stays denied when it is empty. Empty allowlists are intended for local development only.
+- `/api/runtime/custom` caps proxied request bodies at 1MiB and upstream responses at 5MiB (oversize responses return `502` without forwarding the body), and upstream fetches time out after 30s.
 - If you enable `STUDIO_ACCESS_TOKEN`, you must also provision the `studio_access` cookie through your deployment/auth layer.

@@ -54,26 +54,42 @@ function loadRuntimeEnv() {
   loadDotenvFile(path.join(cwd, ".env"));
 }
 
-loadRuntimeEnv();
+function readRuntimeConfigFromEnv() {
+  return {
+    HERMES_API_URL: (process.env.HERMES_API_URL || "http://localhost:8642").replace(/\/$/, ""),
+    HERMES_API_KEY: process.env.HERMES_API_KEY || "",
+    ADAPTER_PORT: parseInt(process.env.HERMES_ADAPTER_PORT || "18789", 10),
+    HERMES_MODEL: process.env.HERMES_MODEL || "hermes",
+    HERMES_AGENT_NAME: process.env.HERMES_AGENT_NAME || "Hermes",
+    HOME: process.env.HOME || "/tmp",
+  };
+}
 
-const HERMES_API_URL = (process.env.HERMES_API_URL || "http://localhost:8642").replace(/\/$/, "");
-const HERMES_API_KEY = process.env.HERMES_API_KEY || "";
-const ADAPTER_PORT = parseInt(process.env.HERMES_ADAPTER_PORT || "18789", 10);
-const HERMES_MODEL = process.env.HERMES_MODEL || "hermes";
-const HERMES_AGENT_NAME = process.env.HERMES_AGENT_NAME || "Hermes";
-const HOME = process.env.HOME || "/tmp";
+// NOTE (CR-11): loadRuntimeEnv() is deliberately not called at module load,
+// so requiring this module (e.g. from tests) has no .env-file side effect.
+// It runs only via applyRuntimeEnv() on the startup path (startAdapter(),
+// reached directly under the require.main guard below), which refreshes
+// the mutable config captured here from the real process environment.
+let {
+  HERMES_API_URL,
+  HERMES_API_KEY,
+  ADAPTER_PORT,
+  HERMES_MODEL,
+  HERMES_AGENT_NAME,
+  HOME,
+} = readRuntimeConfigFromEnv();
 
 const AGENT_ID = "hermes";
 const MAIN_KEY = "main";
 const MAIN_SESSION_KEY = `agent:${AGENT_ID}:${MAIN_KEY}`;
-const CONFIG_PATH = `${HOME}/.hermes/config.json`;
+let CONFIG_PATH = `${HOME}/.hermes/config.json`;
 const MAX_TOOL_ROUNDS = 8;
 
 // ---------------------------------------------------------------------------
 // Orchestrator system prompt
 // ---------------------------------------------------------------------------
 
-const ORCHESTRATOR_SYSTEM_PROMPT = `You are ${HERMES_AGENT_NAME}, an AI orchestrator managing a team of sub-agents in a virtual 3D office.
+let ORCHESTRATOR_SYSTEM_PROMPT = `You are ${HERMES_AGENT_NAME}, an AI orchestrator managing a team of sub-agents in a virtual 3D office.
 
 You have tools to build and manage your team autonomously:
 
@@ -240,8 +256,35 @@ const activeSendEventFns = new Set();
 // Disk persistence for conversation history
 // ---------------------------------------------------------------------------
 
-const HISTORY_FILE = path.join(HOME, ".hermes", "hermes3d-history.json");
+let HISTORY_FILE = path.join(HOME, ".hermes", "hermes3d-history.json");
 let persistDebounceTimer = null;
+
+// Startup-only (CR-11): load .env.local/.env from cwd, then refresh every
+// config value derived from the environment at module load. Importing this
+// module never calls this, so tests observe no env-file side effect.
+function applyRuntimeEnv() {
+  loadRuntimeEnv();
+  const config = readRuntimeConfigFromEnv();
+  HERMES_API_URL = config.HERMES_API_URL;
+  HERMES_API_KEY = config.HERMES_API_KEY;
+  ADAPTER_PORT = config.ADAPTER_PORT;
+  HERMES_MODEL = config.HERMES_MODEL;
+  HERMES_AGENT_NAME = config.HERMES_AGENT_NAME;
+  HOME = config.HOME;
+  CONFIG_PATH = `${HOME}/.hermes/config.json`;
+  HISTORY_FILE = path.join(HOME, ".hermes", "hermes3d-history.json");
+  ORCHESTRATOR_SYSTEM_PROMPT = ORCHESTRATOR_SYSTEM_PROMPT.replace(
+    /^You are [^,]+,/,
+    () => `You are ${HERMES_AGENT_NAME},`
+  );
+  const mainAgent = agentRegistry.get(AGENT_ID);
+  if (mainAgent) {
+    mainAgent.name = HERMES_AGENT_NAME;
+    mainAgent.workspace = `${HOME}/.hermes/workspace-hermes`;
+    mainAgent.systemPrompt = ORCHESTRATOR_SYSTEM_PROMPT;
+    mainAgent.settings = { ...mainAgent.settings, model: HERMES_MODEL };
+  }
+}
 
 function loadHistoryFromDisk() {
   try {
@@ -894,7 +937,7 @@ async function handleMethod(method, params, id, sendEvent) {
 
     case "config.patch":
     case "config.set":
-      return resOk(id, { hash: "hermes-adapter" });
+      return resErr(id, "unsupported_method", `Hermes runtime does not support ${method}.`);
 
     // --- Sessions -----------------------------------------------------------
 
@@ -1062,10 +1105,10 @@ async function handleMethod(method, params, id, sendEvent) {
         file: { version: 1, defaults: { security: "full", ask: "off", autoAllowSkills: true }, agents: {} } });
 
     case "exec.approvals.set":
-      return resOk(id, { hash: "hermes-approvals" });
+      return resErr(id, "unsupported_method", `Hermes runtime does not support ${method}.`);
 
     case "exec.approval.resolve":
-      return resOk(id, { ok: true });
+      return resErr(id, "unsupported_method", `Hermes runtime does not support ${method}.`);
 
     // --- Status & heartbeat -------------------------------------------------
 
@@ -1148,24 +1191,12 @@ async function handleMethod(method, params, id, sendEvent) {
       return resOk(id, { ok: true, job: updated });
     }
 
-    case "cron.run": {
-      const jobId = typeof p.id === "string" ? p.id : "";
-      const job = cronJobs.get(jobId);
-      if (!job) return resOk(id, { ok: false });
-      cronJobs.set(jobId, { ...job, state: { ...job.state, runningAtMs: Date.now() } });
-      setTimeout(() => {
-        const current = cronJobs.get(jobId);
-        if (!current) return;
-        const done = { ...current, state: { ...current.state, runningAtMs: undefined, lastRunAtMs: Date.now(), lastStatus: "ok" } };
-        cronJobs.set(jobId, done);
-        broadcastEvent({ type: "event", event: "cron", payload: { action: "finished", jobId, status: "ok", summary: done } });
-      }, 3000);
-      return resOk(id, { ok: true, ran: true });
-    }
+    case "cron.run":
+      return resErr(id, "unsupported_method", `Hermes runtime does not support ${method}.`);
 
     default:
       console.warn(`[hermes-adapter] Unhandled method: ${method}`);
-      return resOk(id, {});
+      return resErr(id, "unsupported_method", `Hermes runtime does not support ${method}.`);
   }
 }
 
@@ -1174,6 +1205,10 @@ async function handleMethod(method, params, id, sendEvent) {
 // ---------------------------------------------------------------------------
 
 function startAdapter() {
+  // CR-11: .env loading and history loading happen only on this startup
+  // path, never as an import side effect.
+  applyRuntimeEnv();
+  loadHistoryFromDisk();
   const httpServer = http.createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "text/plain" });
     res.end("Hermes Gateway Adapter – OK\n");
@@ -1222,12 +1257,12 @@ function startAdapter() {
             features: { methods: ["agents.list","agents.create","agents.delete","agents.update",
               "sessions.list","sessions.preview","sessions.patch","sessions.reset",
               "chat.send","chat.abort","chat.history","agent.wait",
-              "status","config.get","config.set","config.patch",
+              "status","config.get",
               "agents.files.get","agents.files.set",
-              "exec.approvals.get","exec.approvals.set","exec.approval.resolve",
+              "exec.approvals.get",
               "wake","skills.status","models.list",
               "tasks.list",
-              "cron.list","cron.add","cron.remove","cron.patch","cron.run"],
+              "cron.list","cron.add","cron.remove","cron.patch"],
               events: ["chat","presence","heartbeat","cron"] },
             snapshot: { health: { agents: allAgents, defaultAgentId: AGENT_ID },
               sessionDefaults: { mainKey: MAIN_KEY } },
@@ -1275,5 +1310,11 @@ function startAdapter() {
   });
 }
 
-loadHistoryFromDisk();
-startAdapter();
+if (require.main === module) {
+  startAdapter();
+}
+
+module.exports = {
+  handleMethod,
+  startAdapter,
+};

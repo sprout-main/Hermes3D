@@ -67,6 +67,8 @@ Hermes3D is still in an early stage of development.
 
 Current priorities include:
 
+Reconciled view: docs/roadmap.md Priority reconciliation
+
 ### Stability and Reliability
 
 - bug fixes

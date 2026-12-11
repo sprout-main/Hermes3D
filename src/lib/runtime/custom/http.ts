@@ -40,6 +40,9 @@ export async function requestCustomRuntime<T = unknown>({
       Accept: "application/json",
     },
     cache: "no-store",
+    // Never follow redirects (CR2-02): a 3xx/opaqueredirect is an error below,
+    // so this proxy never silently lands on an unvalidated origin.
+    redirect: "manual",
     signal,
     body: JSON.stringify({
       runtimeUrl: normalizedRuntimeUrl,
@@ -48,6 +51,14 @@ export async function requestCustomRuntime<T = unknown>({
       body,
     }),
   });
+  if (
+    response.type === "opaqueredirect" ||
+    (response.status >= 300 && response.status < 400)
+  ) {
+    throw new Error(
+      "Custom runtime redirected upstream; redirects are not followed."
+    );
+  }
   if (!response.ok) {
     const text = await response.text();
     throw new Error(

@@ -1,5 +1,6 @@
 import { fetchJson } from "@/lib/http";
 import type { AgentAvatarProfile } from "@/lib/avatars/profile";
+import { normalizeOfficeHierarchyState } from "@/lib/office/hierarchy";
 import type {
   StudioAnalyticsPreferencePatch,
   StudioFocusedPreference,
@@ -338,6 +339,16 @@ const mergeGatewayPatch = (
   };
 };
 
+// CR2-07: hierarchy is replace+normalize (like mergeStudioSettings): a patch
+// carrying the hierarchy key (incl. null -> seeded defaults) replaces any
+// pending hierarchy; otherwise the pending hierarchy is preserved.
+const mergeHierarchyPatch = (
+  current: StudioSettingsPatch["hierarchy"],
+  next: StudioSettingsPatch["hierarchy"],
+): StudioSettingsPatch["hierarchy"] => {
+  if (next !== undefined) return normalizeOfficeHierarchyState(next);
+  return current;
+};
 const mergeStudioPatch = (
   current: StudioSettingsPatch | null,
   next: StudioSettingsPatch
@@ -355,6 +366,7 @@ const mergeStudioPatch = (
       ...(next.standup ? { standup: { ...next.standup } } : {}),
       ...(next.taskBoard ? { taskBoard: { ...next.taskBoard } } : {}),
       ...(next.officeFloors ? { officeFloors: { ...next.officeFloors } } : {}),
+      ...(next.hierarchy !== undefined ? { hierarchy: mergeHierarchyPatch(undefined, next.hierarchy) } : {}),
     };
   }
   const focused = mergeFocusedPatch(current.focused, next.focused);
@@ -370,6 +382,7 @@ const mergeStudioPatch = (
   const taskBoard = mergeTaskBoardPatch(current.taskBoard, next.taskBoard);
   const officeFloors = mergeOfficeFloorsPatch(current.officeFloors, next.officeFloors);
   const gateway = mergeGatewayPatch(current.gateway, next.gateway);
+  const hierarchy = mergeHierarchyPatch(current.hierarchy, next.hierarchy);
   return {
     ...(next.gateway !== undefined
       ? { gateway }
@@ -390,6 +403,7 @@ const mergeStudioPatch = (
     ...(standup ? { standup } : {}),
     ...(taskBoard ? { taskBoard } : {}),
     ...(officeFloors ? { officeFloors } : {}),
+    ...(hierarchy !== undefined ? { hierarchy } : {}),
   };
 };
 

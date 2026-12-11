@@ -34,6 +34,7 @@ import {
 } from "@/lib/studio/coordinator";
 import {
   resolveDeskAssignments,
+  resolveOfficeHierarchy,
   resolveOfficePreferencePublic,
 } from "@/lib/studio/settings";
 import {
@@ -62,6 +63,11 @@ import {
   stripUiMetadata,
 } from "@/lib/text/message-extract";
 import { resolveOfficeIntentSnapshot } from "@/lib/office/deskDirectives";
+import {
+  normalizeOfficeHierarchyState,
+  type AgentHierarchyProfile,
+  type OfficeHierarchyState,
+} from "@/lib/office/hierarchy";
 import { AgentChatPanel } from "@/features/agents/components/AgentChatPanel";
 import {
   RemoteAgentChatPanel,
@@ -390,6 +396,21 @@ const resolveOfficeMutationGuardMessage = (guardReason?: string) => {
     return "Finish the active deletion before changing the office fleet.";
   }
   return "The office fleet is busy right now.";
+};
+
+/**
+ * CR2-08 standup gate: only an explicit hierarchy profile can block meeting
+ * calls. No profile (legacy/default member state) means allowed, for
+ * backward compatibility; the gate also stays open until hierarchy loaded.
+ */
+const canInitiateStandup = (params: {
+  hierarchy: OfficeHierarchyState;
+  loaded: boolean;
+  agentId: string | null | undefined;
+}): boolean => {
+  if (!params.loaded || !params.agentId) return true;
+  const profile = params.hierarchy.byAgentId[params.agentId];
+  return !profile || profile.canCallMeetings;
 };
 
 const PHONE_BOOTH_ASSISTANT_FALLBACK_RE =
@@ -1174,6 +1195,122 @@ export function OfficeScreen({
     gatewayUrl,
     settingsCoordinator,
   });
+  const [officeHierarchy, setOfficeHierarchy] =
+    useState<OfficeHierarchyState>(() =>
+      normalizeOfficeHierarchyState(undefined),
+    );
+  // Seeded defaults above must not be editable/savable as if they were
+  // loaded server state: the editor stays gated until a load succeeds.
+  const [officeHierarchyLoaded, setOfficeHierarchyLoaded] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const settings =
+          await settingsCoordinator.loadSettings({ maxAgeMs: 30_000 });
+        if (cancelled || !settings) return;
+        setOfficeHierarchy(resolveOfficeHierarchy(settings));
+        setOfficeHierarchyLoaded(true);
+      } catch (error) {
+        if (!cancelled) {
+          console.error("Failed to load office hierarchy.", error);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [settingsCoordinator]);
+  const handleHierarchyProfileSave = useCallback(
+    async (
+      profile: AgentHierarchyProfile & {
+        // CR2-14: the editor modal rides the selected team's lead/manager
+        // on this payload (cast at its boundary); they are persisted onto
+        // the OfficeTeam below, not onto the profile (normalize strips
+        // them from byAgentId but preserves them on teams).
+        leadAgentId?: string | null;
+        managerAgentId?: string | null;
+      },
+    ) => {
+      // Force-refetch immediately before saving and build the PUT from that
+      // fresh snapshot, never from possibly stale/default local state, so a
+      // save cannot wipe hierarchy written since the initial load. If the
+      // refetch fails, abort without writing anything.
+      const refetchedSettings = await settingsCoordinator
+        .loadSettings({ force: true })
+        .catch(() => null);
+      if (!refetchedSettings) {
+        throw new Error(
+          "Could not reload hierarchy before saving. Your hierarchy was not changed.",
+        );
+      }
+      const currentHierarchy = resolveOfficeHierarchy(refetchedSettings);
+      // CR2-14: undefined = not provided (preserve the team's stored
+      // value); null/blank = cleared on the selected team. Only the
+      // profile's selected team (team.id === profile.teamId) is updated.
+      const hasLeadAgentId = profile.leadAgentId !== undefined;
+      const hasManagerAgentId = profile.managerAgentId !== undefined;
+      const nextLeadAgentId =
+        typeof profile.leadAgentId === "string" && profile.leadAgentId.trim()
+          ? profile.leadAgentId.trim()
+          : null;
+      const nextManagerAgentId =
+        typeof profile.managerAgentId === "string" &&
+        profile.managerAgentId.trim()
+          ? profile.managerAgentId.trim()
+          : null;
+      const teams = currentHierarchy.teams.map((team) => {
+        const isSelectedTeam =
+          Boolean(profile.teamId) && team.id === profile.teamId;
+        return {
+          ...team,
+          memberAgentIds: isSelectedTeam
+            ? Array.from(
+                new Set([
+                  ...team.memberAgentIds.filter(
+                    (memberId) => memberId !== profile.agentId,
+                  ),
+                  profile.agentId,
+                ]),
+              )
+            : team.memberAgentIds.filter(
+                (memberId) => memberId !== profile.agentId,
+              ),
+          ...(isSelectedTeam && hasLeadAgentId
+            ? { leadAgentId: nextLeadAgentId }
+            : {}),
+          ...(isSelectedTeam && hasManagerAgentId
+            ? { managerAgentId: nextManagerAgentId }
+            : {}),
+        };
+      });
+      const nextState = normalizeOfficeHierarchyState({
+        ...currentHierarchy,
+        byAgentId: {
+          ...currentHierarchy.byAgentId,
+          [profile.agentId]: profile,
+        },
+        teams,
+        updatedAt: new Date().toISOString(),
+      });
+      // CR2-07: save through the settings coordinator (hierarchy key),
+      // flushed now so the editor resolves only after the write lands and
+      // the coordinator cache is primed from the response; then force-
+      // refetch below confirms the persisted state.
+      settingsCoordinator.schedulePatch({ hierarchy: nextState }, 0);
+      await settingsCoordinator.flushPending();
+      setOfficeHierarchy(nextState);
+      setOfficeHierarchyLoaded(true);
+      const refreshed = await settingsCoordinator
+        .loadSettings({ force: true })
+        .catch(() => null);
+      if (refreshed) {
+        setOfficeHierarchy(resolveOfficeHierarchy(refreshed));
+        setOfficeHierarchyLoaded(true);
+      }
+    },
+    [settingsCoordinator],
+  );
   useOfficeFloorRuntimePersistence({
     activeFloorId,
     gatewayUrl,
@@ -3632,6 +3769,19 @@ export function OfficeScreen({
   );
 
   const lastStandupTriggerKeyRef = useRef<string | null>(null);
+  // CR2-09/CR2-08: the standup initiator for chat correlation and the
+  // canCallMeetings gate is the focused agent, else main, else first found.
+  const resolveStandupInitiatorAgent = useCallback(
+    (): AgentState | null =>
+      (selectedChatAgentId
+        ? state.agents.find((agent) => agent.agentId === selectedChatAgentId)
+        : undefined) ??
+      state.agents.find((agent) => agent.agentId === state.selectedAgentId) ??
+      state.agents.find((agent) => agent.agentId === "main") ??
+      state.agents[0] ??
+      null,
+    [selectedChatAgentId, state.agents, state.selectedAgentId],
+  );
   const triggerStandupMeeting = useCallback(
     async (message: string) => {
       const trimmed = message.trim();
@@ -3642,10 +3792,31 @@ export function OfficeScreen({
       ) {
         return false;
       }
+      const initiator = resolveStandupInitiatorAgent();
+      if (
+        !canInitiateStandup({
+          hierarchy: officeHierarchy,
+          loaded: officeHierarchyLoaded,
+          agentId: initiator?.agentId,
+        })
+      ) {
+        setError(
+          initiator
+            ? initiator.name + " cannot call meetings."
+            : "This agent cannot call meetings.",
+        );
+        return false;
+      }
       await standupController.startMeeting("manual");
       return true;
     },
-    [standupController],
+    [
+      officeHierarchy,
+      officeHierarchyLoaded,
+      resolveStandupInitiatorAgent,
+      setError,
+      standupController,
+    ],
   );
 
   const handleGithubReviewDismiss = useCallback(() => {
@@ -4534,6 +4705,100 @@ export function OfficeScreen({
           onKanbanInteract={() => {
             setKanbanInstallPromptOpen(true);
           }}
+          onMeetingInteract={() => {
+            const initiator = resolveStandupInitiatorAgent();
+            if (
+              !canInitiateStandup({
+                hierarchy: officeHierarchy,
+                loaded: officeHierarchyLoaded,
+                agentId: initiator?.agentId,
+              })
+            ) {
+              setError(
+                initiator
+                  ? initiator.name + " cannot call meetings."
+                  : "This agent cannot call meetings.",
+              );
+              return;
+            }
+            // CR2-09: ALWAYS set pendingStandupRequest so 2D agents gather
+            // (buildPixelInputs keys off it) and the existing pending
+            // effect starts the meeting -- including on non-main gateways
+            // where the event reducer alone would not set it for a
+            // non-"main" initiator. The initiator sessionKey above keeps
+            // chat correlation; the direct pending assignment mirrors the
+            // reducer's own request shape/key.
+            const nowMs = Date.now();
+            setOfficeTriggerState((previous) => {
+              const reduced = initiator
+                ? reduceOfficeAnimationTriggerEvent({
+                    state: previous,
+                    agents: state.agents,
+                    nowMs,
+                    event: {
+                      type: "event",
+                      event: "chat",
+                      payload: {
+                        runId: randomUUID(),
+                        sessionKey: initiator.sessionKey,
+                        state: "final",
+                        message: { role: "user", content: "standup meeting" },
+                      },
+                    },
+                  })
+                : previous;
+              return {
+                ...reduced,
+                pendingStandupRequest: {
+                  key: "standup meeting:" + nowMs,
+                  message: "standup meeting",
+                  requestedAt: nowMs,
+                },
+              };
+            });
+          }}
+          standupMeeting={standupController.meeting}
+          hierarchyState={officeHierarchy}
+          onStandupArrivalsChange={(arrivedAgentIds) => {
+            void standupController.reportArrivals(arrivedAgentIds);
+          }}
+          onQaLabInteract={() => {
+            // Same local synthetic-event pattern as the meeting handler above:
+            // "go to the qa lab" matches the qaIntentPatterns in
+            // deskDirectives, so eventTriggers sets qaHoldByAgentId for the
+            // focused agent and the existing effects open QA testing for them
+            // (the 2D sim walks them to the qa_lab station). No new screen.
+            const qaAgent =
+              (selectedChatAgentId
+                ? state.agents.find(
+                    (agent) => agent.agentId === selectedChatAgentId,
+                  )
+                : undefined) ??
+              state.agents.find(
+                (agent) => agent.agentId === state.selectedAgentId,
+              ) ??
+              state.agents.find((agent) => agent.agentId === "main") ??
+              state.agents[0] ??
+              null;
+            if (!qaAgent) return;
+            setOfficeTriggerState((previous) =>
+              reduceOfficeAnimationTriggerEvent({
+                state: previous,
+                agents: state.agents,
+                nowMs: Date.now(),
+                event: {
+                  type: "event",
+                  event: "chat",
+                  payload: {
+                    runId: randomUUID(),
+                    sessionKey: qaAgent.sessionKey,
+                    state: "final",
+                    message: { role: "user", content: "go to the qa lab" },
+                  },
+                },
+              }),
+            );
+          }}
           officeTitle={officeTitle}
           officeTitleLoaded={officeTitleLoaded}
           onOfficeTitleChange={setOfficeTitle}
@@ -4653,10 +4918,29 @@ export function OfficeScreen({
           streamingTextByAgentId={streamingTextByAgentId}
           standupMeeting={standupController.meeting}
           standupAutoOpenBoard={standupController.openBoardByDefault}
+          hierarchyState={officeHierarchy}
           onStandupArrivalsChange={(arrivedAgentIds) => {
             void standupController.reportArrivals(arrivedAgentIds);
           }}
           onStandupStartRequested={() => {
+            // CR2-08: same gate as the 2D meeting click (shared helper and
+            // initiator resolution), so the 3D round-table is not gated
+            // differently.
+            const initiator = resolveStandupInitiatorAgent();
+            if (
+              !canInitiateStandup({
+                hierarchy: officeHierarchy,
+                loaded: officeHierarchyLoaded,
+                agentId: initiator?.agentId,
+              })
+            ) {
+              setError(
+                initiator
+                  ? initiator.name + " cannot call meetings."
+                  : "This agent cannot call meetings.",
+              );
+              return;
+            }
             if (
               !standupController.meeting ||
               standupController.meeting.phase === "complete"
@@ -5563,6 +5847,12 @@ export function OfficeScreen({
             setAgentEditorAgentId(null);
           }}
           onAvatarSave={handleAvatarProfileSave}
+          hierarchyState={
+            officeHierarchyLoaded ? officeHierarchy : null
+          }
+          onHierarchySave={
+            officeHierarchyLoaded ? handleHierarchyProfileSave : undefined
+          }
           onRename={async (agentId, name) => {
             if (!client) return false;
             try {

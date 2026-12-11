@@ -12,6 +12,11 @@ import type { OfficeRenderMode } from "@/features/office/renderMode";
 import type { OfficeAgent } from "@/features/retro-office/core/types";
 import type { OfficeAnimationState } from "@/lib/office/eventTriggers";
 import type { StudioGatewayAdapterType } from "@/lib/studio/settings";
+import type { StandupMeeting } from "@/lib/office/standup/types";
+import {
+  agentTeam,
+  type OfficeHierarchyState,
+} from "@/lib/office/hierarchy";
 import {
   buildPixelAgentInputs,
   isCleaningActive,
@@ -40,6 +45,12 @@ export type PixelOffice2DProps = {
   onAgentDelete?: (agentId: string) => void;
   onJukeboxInteract?: () => void;
   onKanbanInteract?: () => void;
+  onMeetingInteract?: () => void;
+  onQaLabInteract?: () => void;
+  standupMeeting?: StandupMeeting | null;
+  /** CR2-15: hierarchy profiles; role/team second line on 2D nameplates. */
+  hierarchyState?: OfficeHierarchyState | null;
+  onStandupArrivalsChange?: (arrivedAgentIds: string[]) => void;
   officeTitle: string;
   officeTitleLoaded: boolean;
   onOfficeTitleChange?: (title: string) => void;
@@ -91,6 +102,11 @@ export function PixelOffice2D(props: PixelOffice2DProps) {
     onAgentDelete,
     onJukeboxInteract,
     onKanbanInteract,
+    onMeetingInteract,
+    onQaLabInteract,
+    standupMeeting = null,
+    hierarchyState = null,
+    onStandupArrivalsChange,
     officeTitle,
     officeTitleLoaded,
     gatewayStatus = "disconnected",
@@ -110,9 +126,29 @@ export function PixelOffice2D(props: PixelOffice2DProps) {
       agents: [],
       bubbleTextByAgentId: {},
       cleaningActive: false,
+      standupActive: false,
+      standupParticipantOrder: [],
     });
   }
   const bridge = bridgeRef.current;
+
+  // CR2-15: "role · team" (or role alone) per agent with an explicit
+  // hierarchy profile; forwarded through bridge state to the scene label.
+  const hierarchyLabelByAgentId = useMemo(() => {
+    const labels: Record<string, string> = {};
+    if (!hierarchyState) return labels;
+    for (const agent of agents) {
+      const profile = hierarchyState.byAgentId[agent.id];
+      if (!profile) continue;
+      const team = agentTeam(hierarchyState, agent.id);
+      const label = team
+        ? profile.role + " · " + team.name
+        : profile.role;
+      labels[agent.id] =
+        label.length > 28 ? label.slice(0, 27) + "…" : label;
+    }
+    return labels;
+  }, [agents, hierarchyState]);
 
   const pushBridgeState = useCallback(() => {
     const nowMs = Date.now();
@@ -127,12 +163,27 @@ export function PixelOffice2D(props: PixelOffice2DProps) {
         bubbleTextByAgentId[input.id] = text;
       }
     }
+    const standupActive =
+      standupMeeting?.phase === "gathering" ||
+      standupMeeting?.phase === "in_progress";
     bridge.setState({
       agents: inputs,
       bubbleTextByAgentId,
       cleaningActive: isCleaningActive(animationState),
+      standupActive,
+      standupParticipantOrder: standupActive
+        ? standupMeeting.participantOrder
+        : [],
+      hierarchyLabelByAgentId,
     });
-  }, [agents, animationState, bridge, streamingTextByAgentId]);
+  }, [
+    agents,
+    animationState,
+    bridge,
+    hierarchyLabelByAgentId,
+    standupMeeting,
+    streamingTextByAgentId,
+  ]);
 
   useEffect(() => {
     pushBridgeState();
@@ -154,8 +205,23 @@ export function PixelOffice2D(props: PixelOffice2DProps) {
       setContextMenu(null);
       if (kind === "jukebox") onJukeboxInteract?.();
       if (kind === "kanban") onKanbanInteract?.();
+      if (kind === "meeting") onMeetingInteract?.();
+      if (kind === "qa_lab") onQaLabInteract?.();
     };
-  }, [bridge, onAgentChatSelect, onJukeboxInteract, onKanbanInteract]);
+    // The scene computes arrivals from sim poses on its tick and calls this
+    // only when the arrived set changes; forward to the OfficeScreen prop.
+    bridge.callbacks.onStandupArrivalsChange = (arrivedAgentIds) => {
+      onStandupArrivalsChange?.(arrivedAgentIds);
+    };
+  }, [
+    bridge,
+    onAgentChatSelect,
+    onJukeboxInteract,
+    onKanbanInteract,
+    onMeetingInteract,
+    onQaLabInteract,
+    onStandupArrivalsChange,
+  ]);
 
   useEffect(() => {
     let canceled = false;

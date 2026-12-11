@@ -181,7 +181,7 @@ async function handleMethod(method, params, id, sendEvent) {
 
     case "config.patch":
     case "config.set":
-      return resOk(id, { hash: "demo-gateway" });
+      return resErr(id, "unsupported_method", `Demo runtime does not support ${method}.`);
 
     case "exec.approvals.get":
       return resOk(id, {
@@ -192,10 +192,10 @@ async function handleMethod(method, params, id, sendEvent) {
       });
 
     case "exec.approvals.set":
-      return resOk(id, { hash: "demo-approvals" });
+      return resErr(id, "unsupported_method", `Demo runtime does not support ${method}.`);
 
     case "exec.approval.resolve":
-      return resOk(id, { ok: true });
+      return resErr(id, "unsupported_method", `Demo runtime does not support ${method}.`);
 
     case "models.list":
       return resOk(id, { models: MODELS });
@@ -393,7 +393,7 @@ async function handleMethod(method, params, id, sendEvent) {
       return resOk(id, { ok: true });
 
     default:
-      return resOk(id, {});
+      return resErr(id, "unsupported_method", `Demo runtime does not support ${method}.`);
   }
 }
 
@@ -460,13 +460,9 @@ function startAdapter() {
                 "agent.wait",
                 "status",
                 "config.get",
-                "config.set",
-                "config.patch",
                 "agents.files.get",
                 "agents.files.set",
                 "exec.approvals.get",
-                "exec.approvals.set",
-                "exec.approval.resolve",
                 "wake",
                 "skills.status",
                 "models.list",

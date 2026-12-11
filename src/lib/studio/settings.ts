@@ -12,6 +12,10 @@ import {
   type FloorProvider,
   resolveActiveOfficeFloorId,
 } from "@/lib/office/floors";
+import {
+  normalizeOfficeHierarchyState,
+  type OfficeHierarchyState,
+} from "@/lib/office/hierarchy";
 import type { AgentAvatarProfile } from "@/lib/avatars/profile";
 import { normalizeAgentAvatarProfile } from "@/lib/avatars/profile";
 import {
@@ -257,6 +261,7 @@ export type StudioSettings = {
   office: Record<string, StudioOfficePreference>;
   standup?: Record<string, StudioStandupPreference>;
   taskBoard?: Record<string, StudioTaskBoardPreference>;
+  hierarchy?: OfficeHierarchyState;
 };
 
 export type StudioSettingsPublic = Omit<StudioSettings, "gateway" | "office" | "standup"> & {
@@ -278,6 +283,7 @@ export type StudioSettingsPatch = {
   office?: Record<string, StudioOfficePreferencePatch | null>;
   standup?: Record<string, StudioStandupPreferencePatch | null>;
   taskBoard?: Record<string, StudioTaskBoardPreferencePatch | null>;
+  hierarchy?: OfficeHierarchyState | null;
 };
 
 const SETTINGS_VERSION = 1 as const;
@@ -826,13 +832,7 @@ const normalizeGatewayProfiles = (
 ): Partial<Record<StudioGatewayAdapterType, StudioGatewayProfile>> | undefined => {
   if (!isRecord(value)) return undefined;
   const profiles: Partial<Record<StudioGatewayAdapterType, StudioGatewayProfile>> = {};
-  for (const adapterType of [
-    "hermes",
-    "demo",
-    "local",
-    "hermes3d",
-    "custom",
-  ] as const) {
+  for (const adapterType of STUDIO_GATEWAY_ADAPTER_TYPES) {
     const normalized = normalizeGatewayProfile(value[adapterType]);
     if (normalized) {
       profiles[adapterType] = normalized;
@@ -892,13 +892,7 @@ const mergeGatewayProfiles = (
   const next: Partial<Record<StudioGatewayAdapterType, StudioGatewayProfile>> = {
     ...(current ?? {}),
   };
-  for (const adapterType of [
-    "hermes",
-    "demo",
-    "local",
-    "hermes3d",
-    "custom",
-  ] as const) {
+  for (const adapterType of STUDIO_GATEWAY_ADAPTER_TYPES) {
     const profilePatch = patch[adapterType];
     if (profilePatch === undefined) continue;
     if (profilePatch === null) {
@@ -1290,6 +1284,7 @@ export const defaultStudioSettings = (): StudioSettings => ({
   office: {},
   standup: {},
   taskBoard: {},
+  hierarchy: normalizeOfficeHierarchyState(undefined),
 });
 
 export const sanitizeStudioGatewaySettings = (
@@ -1366,6 +1361,9 @@ export const sanitizeStudioSettings = (
       sanitizeTaskBoardPreference(preference),
     ]),
   ),
+  ...(value.hierarchy
+    ? { hierarchy: normalizeOfficeHierarchyState(value.hierarchy) }
+    : {}),
 });
 
 export const normalizeStudioSettings = (raw: unknown): StudioSettings => {
@@ -1381,6 +1379,7 @@ export const normalizeStudioSettings = (raw: unknown): StudioSettings => {
   const office = normalizeOffice(raw.office);
   const standup = normalizeStandup(raw.standup);
   const taskBoard = normalizeTaskBoard(raw.taskBoard);
+  const hierarchy = normalizeOfficeHierarchyState(raw.hierarchy);
   return {
     version: SETTINGS_VERSION,
     gateway,
@@ -1394,6 +1393,7 @@ export const normalizeStudioSettings = (raw: unknown): StudioSettings => {
     office,
     standup,
     taskBoard,
+    hierarchy,
   };
 };
 
@@ -1416,6 +1416,12 @@ export const mergeStudioSettings = (
   const nextOffice = { ...current.office };
   const nextStandup = { ...(current.standup ?? {}) };
   const nextTaskBoard = { ...(current.taskBoard ?? {}) };
+  const nextHierarchy =
+    patch.hierarchy === undefined
+      ? normalizeOfficeHierarchyState(current.hierarchy)
+      : patch.hierarchy === null
+        ? normalizeOfficeHierarchyState(undefined)
+        : normalizeOfficeHierarchyState(patch.hierarchy);
   if (patch.officeFloors) {
     for (const floor of OFFICE_FLOORS) {
       const floorPatch = patch.officeFloors[floor.id];
@@ -1640,6 +1646,7 @@ export const mergeStudioSettings = (
     office: nextOffice,
     standup: nextStandup,
     taskBoard: nextTaskBoard,
+    hierarchy: nextHierarchy,
   };
 };
 
@@ -1744,3 +1751,7 @@ export const resolveTaskBoardPreference = (
   if (!gatewayKey) return defaultStudioTaskBoardPreference();
   return settings.taskBoard?.[gatewayKey] ?? defaultStudioTaskBoardPreference();
 };
+
+export const resolveOfficeHierarchy = (
+  settings: StudioSettings | StudioSettingsPublic,
+): OfficeHierarchyState => normalizeOfficeHierarchyState(settings.hierarchy);

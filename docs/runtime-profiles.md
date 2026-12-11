@@ -5,6 +5,7 @@ Hermes3D now treats runtime backends as named saved profiles instead of one glob
 ## Current Profiles
 
 - `hermes`
+- `hermes-agent`
 - `demo`
 - `local`
 - `hermes3d`
@@ -24,6 +25,16 @@ Typical URL:
 
 ```text
 ws://localhost:18789
+```
+
+### `hermes-agent`
+
+A hermes-agent backend started with `hermes serve` on its default port.
+
+Typical URL:
+
+```text
+http://localhost:9119
 ```
 
 ### `demo`

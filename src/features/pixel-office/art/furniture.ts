@@ -315,8 +315,8 @@ function desk(): PixelSprite {
   return sprite("desk", g);
 }
 
-function deskMonitor(): PixelSprite {
-  const g = gridFor("desk_monitor", 60);
+function deskMonitor(kind: PixelObjectKind = "desk_monitor"): PixelSprite {
+  const g = gridFor(kind, 60);
   drawDeskBody(g, 24);
   // Monitor panel with a rounded bezel.
   roundRect(g, 14, 0, 36, 21);
@@ -383,7 +383,12 @@ function deskMonitor(): PixelSprite {
   fillRect(g, 3, 29, 10, 8, "n");
   hLine(g, 5, 31, 6, "N");
   hLine(g, 5, 33, 5, "N");
-  return sprite("desk_monitor", g);
+  return sprite(kind, g);
+}
+
+/** QA lab terminal: desk-monitor art under its own kind so only this object emits `qa_lab`. */
+function qaTerminal(): PixelSprite {
+  return deskMonitor("qa_terminal");
 }
 
 // ---------------------------------------------------------------------------
@@ -1707,6 +1712,7 @@ export function buildFurnitureSprites(): PixelSprite[] {
   return [
     desk(),
     deskMonitor(),
+    qaTerminal(),
     chair(),
     meetingTable(),
     sofaH(),

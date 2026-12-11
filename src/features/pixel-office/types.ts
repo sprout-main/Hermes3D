@@ -111,6 +111,7 @@ export type PixelObjectKind =
   | "server_rack"
   | "tv_stand"
   | "whiteboard"
+  | "qa_terminal"
   | "rug"
   | "tree"
   | "flower"
@@ -234,6 +235,7 @@ export const BLOCKING_OBJECT_KINDS: ReadonlySet<PixelObjectKind> = new Set([
   "server_rack",
   "tv_stand",
   "whiteboard",
+  "qa_terminal",
   "tree",
   "atm",
   "lamp",
@@ -268,6 +270,7 @@ export const OBJECT_FOOTPRINT: Readonly<Record<PixelObjectKind, [number, number]
   server_rack: [1, 1],
   tv_stand: [2, 1],
   whiteboard: [2, 1],
+  qa_terminal: [2, 1],
   rug: [2, 2],
   tree: [2, 2],
   flower: [1, 1],

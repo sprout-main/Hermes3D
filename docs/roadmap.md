@@ -21,6 +21,31 @@ This file captures the near-term direction for Hermes3D so outside contributors 
 - Better contributor automation, release process, and publication tooling.
 - More immersive agent/system surfaces that build on the existing office intent and runtime event model.
 
+## Priority reconciliation (2026-12-11)
+
+This table maps (a) `VISION.md` Current Priorities items and (b) the V1-V3 / Candidate Feature Order in `docs/office-systems-roadmap.md` (including its "Ported from divergent office_sys copy (2026-12-11)" appendix) onto the Now / Next / Later buckets above. Status reflects the evidence in `docs/spec-status.md` on 2026-12-11 (hierarchy row re-verified after Sprint 2 shipped V1). Reconciliation owner: `strategy/roadmap-analyst`.
+
+| Priority item (source) | Roadmap bucket | Status | Owner |
+| --- | --- | --- | --- |
+| VISION — Stability and Reliability (bug fixes, predictable rendering, developer experience) | Now | Active foundation work; lint/typecheck/test baseline tracked by verification dept | `verification/qa-lead` |
+| VISION — Core Architecture (agents to visual entities, scalable world model, clean Hermes runtime integration) | Now | Active; gateway protocol treated as external contract | `architecture/architect` |
+| VISION — Developer Ergonomics (clear extension APIs, easy local setup, straightforward contribution paths) | Now | Active under open-source readiness in the roadmap Now bucket | `architecture/platform-engineer` |
+| VISION — Visualization Primitives (agents, workflows, system activity in spatial form) | Now | Active; foundation for the V1 office systems below | `experience/threejs-engineer` |
+| Ported platform prerequisites (appendix: runtime profile architecture, `hermes3doctor`, `OfficeScreen` modularization, floor schema/builder) | Now | In progress / Partial; keeps the base stable before added office complexity | `architecture/platform-engineer` |
+| Office systems V1 #1 — Bulletin board | Next | Spec-only; no bulletin implementation in `src/` (see `docs/spec-status.md`) | `experience/experience-lead` |
+| Office systems V1 #2 — Whiteboard | Next | Spec-only document model; furniture prop Partial only (see `docs/spec-status.md`) | `experience/experience-lead` |
+| Office systems V1 #3 — Meeting room workflows | Next | Partial; standup Shipped, generalized meeting workflow absent | `experience/experience-lead` |
+| Office systems V1 #4 — QA department | Next | Partial; QA Lab place/station present, department workflow absent | `verification/qa-lead` |
+| Office systems V1 #5 — Desk / CPU progression | Later | Spec-only | `experience/experience-lead` |
+| Office systems V2 #6 — Hierarchy and departments (hierarchy-and-teams: OfficeTeam/AgentHierarchyProfile in office UI) | Next | Partial — V1 shipped Sprint 2 (types/normalize/persistence in `src/lib/office/hierarchy.ts` + `src/lib/studio/settings.ts` hierarchy field, OfficeScreen load/save, RetroOffice3D subtitle, AgentEditorModal panel; enforcement partial — standup gate only, delegation/approval flags display-only); see `docs/spec-status.md` | `agents/agent-architect` |
+| Office systems V2 — Permission lanes and office rituals | Later | Not started; follows hierarchy and departments | `architecture/architect` |
+| Office systems V3 #7 — Agent operational state model | Later | Partial; subset state union shipped (idle/working/meeting/error), fuller spec union absent | `agents/gateway-engineer` |
+| Office systems V3 #8 — Culture/sim systems and shared office memory | Later | Spec-only; later layer on top of useful systems | `experience/experience-lead` |
+| Candidate order #9 — Theme skins | Later | Later; after the office has systems worth skinning | `experience/experience-lead` |
+| Ported supporting product lanes (appendix: mobile-first office, state-to-animation mapping, sound/event cues, auth/enterprise adoption, event ingress/webhooks) | Next | Planned adoption-critical support lanes; no dedicated shipped claim in this table | `architecture/architect` |
+
+Hierarchy row note: `agents/agent-architect` owns the hierarchy profile and delegation rules; the experience department owns the office UI surface that displays them.
+
 ## Product Ideas To Reduce Backend Dependency
 
 - Expand the new agent wizard into reusable agent templates and presets, building on the existing playbook templates, onboarding flow, and agent creation steps.

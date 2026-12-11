@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -166,29 +167,126 @@ export const loadLocalGatewayDefaults = (): StudioGatewaySettings | null => {
   return null;
 };
 
+const withLocalGatewayDefaults = (settings: StudioSettings): StudioSettings => {
+  const gateway = loadLocalGatewayDefaults();
+  return gateway ? { ...settings, gateway } : settings;
+};
+
+const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "[::1]", "0.0.0.0"]);
+
+/** Normalized origin+path for URL-scoped token fallback (CR2-05). */
+const normalizeGatewayOriginPath = (value: string): string | null => {
+  const raw = value.trim();
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    const hostname = parsed.hostname.toLowerCase();
+    const host = LOOPBACK_HOSTNAMES.has(hostname) ? "localhost" : hostname;
+    const port = parsed.port ? `:${parsed.port}` : "";
+    const pathname = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.protocol}//${host}${port}${pathname}`;
+  } catch {
+    return raw;
+  }
+};
+
+const gatewayUrlsMatch = (a: string, b: string): boolean => {
+  const normalizedA = normalizeGatewayOriginPath(a);
+  const normalizedB = normalizeGatewayOriginPath(b);
+  return Boolean(normalizedA && normalizedB && normalizedA === normalizedB);
+};
+
+const quarantineCorruptSettingsFile = (settingsPath: string) => {
+  const dir = path.dirname(settingsPath);
+  const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const backupPath = path.join(
+    dir,
+    `${SETTINGS_FILENAME}.corrupt-${timestamp}.bak`
+  );
+  try {
+    fs.renameSync(settingsPath, backupPath);
+    // Retention of the quarantined file is the operator's responsibility;
+    // the next save does not delete it. Restrict it best-effort (may contain
+    // secrets) without failing the quarantine.
+    try {
+      fs.chmodSync(backupPath, 0o600);
+    } catch {
+      // Best-effort only (e.g. Windows may not honor POSIX modes).
+    }
+    console.warn(
+      `[studio-settings] Corrupt settings file quarantined to ${backupPath}; returning defaults.`
+    );
+  } catch {
+    console.warn(
+      `[studio-settings] Corrupt settings file at ${settingsPath} could not be quarantined; returning defaults.`
+    );
+  }
+};
+
+const bestEffortFsync = (targetPath: string, flag: "r+" | "r") => {
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(targetPath, flag);
+    fs.fsyncSync(fd);
+  } catch {
+    // Best-effort only; fsync on the settings directory can throw on Windows.
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Best-effort close after a best-effort fsync.
+      }
+    }
+  }
+};
+
 export const loadStudioSettings = (): StudioSettings => {
   const settingsPath = resolveStudioSettingsPath();
   if (!fs.existsSync(settingsPath)) {
-    const defaults = defaultStudioSettings();
-    const gateway = loadLocalGatewayDefaults();
-    return gateway ? { ...defaults, gateway } : defaults;
+    return withLocalGatewayDefaults(defaultStudioSettings());
   }
-  const raw = fs.readFileSync(settingsPath, "utf8");
-  const parsed = JSON.parse(raw) as unknown;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as unknown;
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      quarantineCorruptSettingsFile(settingsPath);
+      return withLocalGatewayDefaults(defaultStudioSettings());
+    }
+    throw error;
+  }
   const settings = normalizeStudioSettings(parsed);
-  if (!settings.gateway?.token) {
-    const gateway = loadLocalGatewayDefaults();
-    if (gateway) {
-      return {
-        ...settings,
-        gateway: settings.gateway?.url?.trim()
-          ? {
-              url: settings.gateway.url.trim(),
-              token: gateway.token,
-              adapterType: settings.gateway.adapterType,
-            }
-          : gateway,
-      };
+  if (!settings.gateway) {
+    return withLocalGatewayDefaults(settings);
+  }
+  if (!settings.gateway.token) {
+    const gatewayDefaults = loadLocalGatewayDefaults();
+    if (gatewayDefaults) {
+      // CR2-05: inject file/env fallback only when saved URL matches the
+      // default/profile URL for this adapter (normalized origin+path), or
+      // saved URL is empty. Remote custom URL must not get local token.
+      const candidates: Array<{ url: string; token: string }> = [];
+      const profile = gatewayDefaults.profiles?.[settings.gateway.adapterType];
+      if (profile?.token) candidates.push(profile);
+      if (
+        gatewayDefaults.adapterType === settings.gateway.adapterType &&
+        gatewayDefaults.token
+      ) {
+        candidates.push({ url: gatewayDefaults.url, token: gatewayDefaults.token });
+      }
+      const savedUrl = settings.gateway.url.trim();
+      const fallbackToken = !savedUrl
+        ? candidates[0]?.token ?? ""
+        : candidates.find((candidate) =>
+            gatewayUrlsMatch(savedUrl, candidate.url),
+          )?.token ?? "";
+      if (fallbackToken) {
+        return {
+          ...settings,
+          gateway: { ...settings.gateway, token: fallbackToken },
+        };
+      }
     }
   }
   return settings;
@@ -198,9 +296,25 @@ export const saveStudioSettings = (next: StudioSettings) => {
   const settingsPath = resolveStudioSettingsPath();
   const dir = path.dirname(settingsPath);
   if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
-  fs.writeFileSync(settingsPath, JSON.stringify(next, null, 2), "utf8");
+  // Serialize before creating the temp file so a serialization error
+  // leaves neither a temp file nor a touched settings file.
+  const payload = JSON.stringify(next, null, 2);
+  const tempPath = path.join(dir, `.settings.json.${process.pid}.${randomUUID()}.tmp`);
+  try {
+    fs.writeFileSync(tempPath, payload, { encoding: "utf8", mode: 0o600 });
+    bestEffortFsync(tempPath, "r+");
+    fs.renameSync(tempPath, settingsPath);
+    bestEffortFsync(dir, "r");
+  } catch (error) {
+    try {
+      fs.rmSync(tempPath, { force: true });
+    } catch {
+      // Best-effort cleanup; surface the original write/rename error.
+    }
+    throw error;
+  }
 };
 
 export const applyStudioSettingsPatch = (patch: StudioSettingsPatch): StudioSettings => {

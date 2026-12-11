@@ -51,6 +51,10 @@ import type { MockTextMessageScenario } from "@/lib/office/text/types";
 import type { OfficeDeskMonitor } from "@/lib/office/deskMonitor";
 import type { OfficeAnimationState } from "@/lib/office/eventTriggers";
 import type { StandupMeeting } from "@/lib/office/standup/types";
+import {
+  agentTeam,
+  type OfficeHierarchyState,
+} from "@/lib/office/hierarchy";
 import type { SkillStatusEntry } from "@/lib/skills/types";
 import type { StudioGatewayAdapterType } from "@/lib/studio/settings";
 import type {
@@ -2565,6 +2569,7 @@ export function RetroOffice3D({
   qaTestingAgentId = null,
   standupMeeting = null,
   standupAutoOpenBoard = true,
+  hierarchyState = null,
   monitorAgentId = null,
   monitorByAgentId = EMPTY_MONITOR_MAP,
   githubSkill = null,
@@ -2681,6 +2686,7 @@ export function RetroOffice3D({
   qaTestingAgentId?: string | null;
   standupMeeting?: StandupMeeting | null;
   standupAutoOpenBoard?: boolean;
+  hierarchyState?: OfficeHierarchyState | null;
   monitorAgentId?: string | null;
   monitorByAgentId?: OfficeDeskMonitorMap;
   githubSkill?: SkillStatusEntry | null;
@@ -6303,12 +6309,34 @@ export function RetroOffice3D({
             {/* Agents — purely imperative, driven by renderAgentsRef inside useFrame. */}
             {sceneAgents.map((agent) => {
               const isJanitor = "role" in agent && agent.role === "janitor";
+              const hierarchyProfile =
+                hierarchyState?.byAgentId[agent.id] ?? null;
+              const hierarchyTeam =
+                hierarchyState && hierarchyProfile
+                  ? agentTeam(hierarchyState, agent.id)
+                  : null;
+              const gatewaySubtitle =
+                "subtitle" in agent ? agent.subtitle ?? null : null;
+              // CR2-16: combine instead of replace -- role + team first,
+              // then the gateway subtitle; the nameplate's 20-char clamp
+              // trims the tail. With no team, show the gateway subtitle
+              // alone (hierarchySubtitle stays null and falls through).
+              const hierarchySubtitleParts =
+                hierarchyProfile && hierarchyTeam
+                  ? [hierarchyProfile.role, hierarchyTeam.name, gatewaySubtitle]
+                      .map((part) => part?.trim())
+                      .filter((part): part is string => Boolean(part))
+                  : [];
+              const hierarchySubtitle =
+                hierarchySubtitleParts.length > 0
+                  ? hierarchySubtitleParts.join(" · ")
+                  : null;
               return (
                 <AgentObjectModel
                   key={agent.id}
                   agentId={agent.id}
                   name={agent.name}
-                  subtitle={"subtitle" in agent ? agent.subtitle ?? null : null}
+                  subtitle={hierarchySubtitle ?? gatewaySubtitle}
                   status={agent.status}
                   color={agentColorMap.get(agent.id) ?? "#888"}
                   appearance={
