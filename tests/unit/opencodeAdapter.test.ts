@@ -1446,14 +1446,14 @@ describe("opencode-gateway-adapter", () => {
     expect(findCalls(calls, "GET", "/api/config")).toHaveLength(1);
   });
 
-  it("models.list pins the firm model first when OPENCODE_FIRM_MODEL is set", async () => {
+  it("models.list returns only the firm model when OPENCODE_FIRM_MODEL is set (exclusive)", async () => {
     process.env.OPENCODE_FIRM_MODEL = "opencode/muse-ember-1.1-free";
     try {
       adapter._setFetchImplForTests(makeFetchMock(configuredDiscoveryRoutes(), calls));
       const response = await handleMethod("models.list", {}, "mf3", () => {});
       expect(response).toMatchObject({ ok: true });
       const models = (response.payload as { models: Array<{ id: string; provider: string }> }).models;
-      expect(models.map((m) => m.id)).toEqual(["muse-ember-1.1-free", "big-pickle"]);
+      expect(models.map((m) => m.id)).toEqual(["muse-ember-1.1-free"]);
       expect(models.every((m) => m.provider === "opencode")).toBe(true);
     } finally {
       delete process.env.OPENCODE_FIRM_MODEL;
@@ -2694,5 +2694,129 @@ describe("opencode-gateway-adapter", () => {
     const messageCalls = calls.filter((c) => pathOf(c) === "/api/session/ses_create1/message");
     expect(messageCalls.length).toBeGreaterThan(0);
     expect(messageCalls.every((c) => c.url.includes("limit=50"))).toBe(true);
+  });
+
+  it("exclusive firm model: sessions.patch rejects any non-firm model and accepts the firm model", async () => {
+    process.env.OPENCODE_FIRM_MODEL = "opencode/muse-ember-1.1-free";
+    try {
+      adapter._setFetchImplForTests(
+        makeFetchMock(
+          [
+            {
+              path: "/api/model",
+              body: {
+                data: [
+                  { id: "muse-ember-1.1-free", modelID: "muse-ember-1.1-free", providerID: "opencode", name: "Muse" },
+                  { id: "big-pickle", modelID: "big-pickle", providerID: "opencode", name: "Big Pickle" },
+                ],
+              },
+            },
+          ],
+          calls
+        )
+      );
+      const rejected = await handleMethod(
+        "sessions.patch",
+        { key: "agent:build:main", model: "opencode/big-pickle" },
+        "firm-patch-reject",
+        () => {}
+      );
+      expect(rejected).toMatchObject({ ok: false, error: { code: "not_found" } });
+      expect((rejected.error?.message || "")).toContain("Firm model policy");
+      const accepted = await handleMethod(
+        "sessions.patch",
+        { key: "agent:build:main", model: "opencode/muse-ember-1.1-free" },
+        "firm-patch-accept",
+        () => {}
+      );
+      expect(accepted).toMatchObject({
+        ok: true,
+        payload: { resolved: { model: "muse-ember-1.1-free", modelProvider: "opencode" } },
+      });
+    } finally {
+      delete process.env.OPENCODE_FIRM_MODEL;
+    }
+  });
+
+  it("exclusive firm model: chat.send uses the firm model even with a different stored session model", async () => {
+    process.env.OPENCODE_FIRM_MODEL = "opencode/muse-ember-1.1-free";
+    try {
+      writeFileSync(
+        sessionSettingsFile,
+        JSON.stringify({
+          version: 1,
+          sessions: {
+            "agent:build:main": { model: "big-pickle", modelProvider: "opencode" },
+          },
+        }),
+        "utf8"
+      );
+      const events: Array<Record<string, unknown>> = [];
+      let prompted = false;
+      adapter._setFetchImplForTests(
+        makeFetchMock(
+          [
+            { path: "/api/agent", body: agentListBody },
+            {
+              path: "/api/model",
+              body: {
+                data: [
+                  { id: "muse-ember-1.1-free", modelID: "muse-ember-1.1-free", providerID: "opencode", name: "Muse" },
+                  { id: "big-pickle", modelID: "big-pickle", providerID: "opencode", name: "Big Pickle" },
+                ],
+              },
+            },
+            {
+              method: "POST",
+              path: "/api/session",
+              body: { data: { id: "ses_firm1", agent: "build" } },
+            },
+            {
+              method: "POST",
+              path: "/api/session/ses_firm1/prompt",
+              handler: () => {
+                prompted = true;
+                return { body: { data: { id: "msg_u1", type: "user" } } };
+              },
+            },
+            { method: "POST", path: "/api/experimental/session/ses_firm1/wait", status: 204, body: undefined },
+            {
+              path: "/api/session/ses_firm1/message",
+              body: () =>
+                prompted
+                  ? {
+                      data: [
+                        { id: "m2", type: "assistant", content: [{ type: "text", text: "firm reply" }] },
+                        { id: "m1", type: "user", text: "hi" },
+                      ],
+                    }
+                  : { data: [] },
+            },
+          ],
+          calls
+        )
+      );
+      await handleMethod(
+        "chat.send",
+        { sessionKey: "agent:build:main", message: "hi", idempotencyKey: "run-firm1" },
+        "firm-chat-send",
+        (frame) => events.push(frame as Record<string, unknown>)
+      );
+      await vi.waitFor(() =>
+        expect(
+          events.some(
+            (e) => (e as { payload?: { state?: string } }).payload?.state === "final",
+          ),
+        ).toBe(true),
+      );
+      const createCalls = findCalls(calls, "POST", "/api/session");
+      expect(createCalls).toHaveLength(1);
+      expect((createCalls[0]?.body as { model: Record<string, unknown> }).model).toMatchObject({
+        providerID: "opencode",
+        id: "muse-ember-1.1-free",
+      });
+    } finally {
+      delete process.env.OPENCODE_FIRM_MODEL;
+    }
   });
 });

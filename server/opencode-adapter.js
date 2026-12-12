@@ -63,7 +63,11 @@
  * in-memory for 60s (single-flight). resolveModelRef applies the same set: an
  * unconfigured provider resolves to null, so chat.send silently uses the server
  * default while sessions.patch keeps the CR-10 not_found for an explicitly
- * requested unresolvable model.
+ * requested unresolvable model. Exclusive firm model (2026-12-12,
+ * supersedes pin-first/explicit-wins): when a firm model is configured
+ * (OPENCODE_FIRM_MODEL or gateway.firmModel) and present in the catalog,
+ * models.list returns only it, every chat.send uses it, and
+ * sessions.patch rejects any other model with not_found.
  *
  * Auth: when the server has a password configured (OPENCODE_SERVER_PASSWORD
  * or OPENCODE_PASSWORD env), every /api route requires HTTP Basic auth with
@@ -1433,6 +1437,10 @@ function filterModelsToConfigured(models, discovery) {
     pin = filtered.find((m) =>
       firm.providerID ? m.provider === firm.providerID && m.id === firm.id : m.id === firm.id,
     );
+    // Exclusive firm model (supersedes pin-first + explicit-wins): when a
+    // firm model is configured and present in the catalog, it is the ONLY
+    // model offered. Falls through to the full list only if absent.
+    if (pin) return [pin];
   }
   if (!pin && discovery?.defaultModel) {
     const defRef = discovery.defaultModel;
@@ -1954,6 +1962,22 @@ async function handleMethod(method, params, id, sendEvent) {
         if (!modelRef || !modelRef.providerID) {
           return resErr(id, "not_found", `Model could not be resolved to a provider: ${String(p.model).slice(0, 120)}`);
         }
+        // Exclusive firm model: a configured, resolvable firm model is the
+        // only model sessions may switch to.
+        const firmModel = readFirmModelSetting();
+        if (firmModel) {
+          const firmRef = await resolveFirmModelRef(firmModel).catch(() => null);
+          if (
+            firmRef &&
+            (firmRef.providerID !== modelRef.providerID || firmRef.id !== modelRef.id)
+          ) {
+            return resErr(
+              id,
+              "not_found",
+              `Firm model policy: only ${firmRef.providerID}/${firmRef.id} is available`,
+            );
+          }
+        }
       }
 
       loadRegistryFromDisk();
@@ -2152,7 +2176,16 @@ async function handleMethod(method, params, id, sendEvent) {
           loadSessionSettingsFromDisk();
           const settings = sessionSettings.get(sessionKey) || {};
           let modelRef = null;
-          if (settings.model) {
+          // Exclusive firm model: when a firm model is configured and
+          // resolvable, every session uses it (supersedes the earlier
+          // explicit-settings-model-wins precedence). A stored per-session
+          // model is only a fallback for when no firm model is configured
+          // or the firm ref cannot be resolved right now.
+          const firmModel = readFirmModelSetting();
+          if (firmModel) {
+            modelRef = await resolveFirmModelRef(firmModel).catch(() => null);
+          }
+          if (!modelRef && settings.model) {
             const bareSettingsModel = bareStoredModel(settings.model, settings.modelProvider);
             const qualifiedSettingsModel = settings.modelProvider
               ? `${settings.modelProvider}/${bareSettingsModel}`
@@ -2167,10 +2200,6 @@ async function handleMethod(method, params, id, sendEvent) {
           if (aborted) {
             emitChat("aborted", {});
             return;
-          }
-                    if (!modelRef) {
-            const firmModel = readFirmModelSetting();
-            if (firmModel) modelRef = await resolveFirmModelRef(firmModel);
           }
           // Reasoning effort is a per-model OpenCode variant: apply the
           // stored effort only when the resolved model actually offers it.
