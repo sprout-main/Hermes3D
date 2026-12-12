@@ -83,13 +83,16 @@ import {
 } from "@/features/retro-office/core/constants";
 import {
   ensureOfficeAtm,
+  ensureOfficeCooOffice,
   ensureOfficeDepartmentAreas,
+  ensureOfficeDepartmentRooms,
   ensureOfficeGymRoom,
   ensureOfficeKanbanBoard,
   ensureOfficePhoneBooth,
   ensureOfficePingPongTable,
   ensureOfficeQaLab,
   ensureOfficeSmsBooth,
+  ensureOfficeVerificationLeadDesk,
   ensureOfficeJukebox,
   ensureOfficeServerRoom,
   isRetiredPingPongLamp,
@@ -166,6 +169,7 @@ import {
   loadFurniture,
   markAtmMigrationApplied,
   markDepartmentAreasMigrationApplied,
+  markDepartmentRoomsMigrationApplied,
   markGymRoomMigrationApplied,
   markPhoneBoothMigrationApplied,
   markQaLabMigrationApplied,
@@ -2531,17 +2535,24 @@ const buildInitialFurnitureLayout = (
   storageNamespace: string,
   layoutPreset: OfficeLayoutPreset,
 ): FurnitureItem[] =>
-  ensureOfficeDepartmentAreas(
-    ensureOfficeKanbanBoard(
-      ensureOfficeJukebox(
-        ensureOfficeQaLab(
-          ensureOfficeGymRoom(
-            ensureOfficeServerRoom(
-              ensureOfficePhoneBooth(
-                ensureOfficeSmsBooth(
-                  ensureOfficeAtm(
-                    ensureOfficePingPongTable(
-                      loadFurniture(storageNamespace) ?? materializeDefaults(layoutPreset),
+  ensureOfficeCooOffice(
+    ensureOfficeVerificationLeadDesk(
+      ensureOfficeDepartmentRooms(
+        ensureOfficeDepartmentAreas(
+          ensureOfficeKanbanBoard(
+            ensureOfficeJukebox(
+              ensureOfficeQaLab(
+                ensureOfficeGymRoom(
+                  ensureOfficeServerRoom(
+                    ensureOfficePhoneBooth(
+                      ensureOfficeSmsBooth(
+                        ensureOfficeAtm(
+                          ensureOfficePingPongTable(
+                            loadFurniture(storageNamespace) ??
+                              materializeDefaults(layoutPreset),
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -2549,8 +2560,11 @@ const buildInitialFurnitureLayout = (
             ),
           ),
         ),
+        storageNamespace,
       ),
+      storageNamespace,
     ),
+    storageNamespace,
   );
 
 export function RetroOffice3D({
@@ -3292,6 +3306,10 @@ export function RetroOffice3D({
 
   useEffect(() => {
     markDepartmentAreasMigrationApplied(storageNamespace);
+  }, [storageNamespace]);
+
+  useEffect(() => {
+    markDepartmentRoomsMigrationApplied(storageNamespace);
   }, [storageNamespace]);
 
   useEffect(() => {

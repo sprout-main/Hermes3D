@@ -349,10 +349,19 @@ export function astar(
   return [];
 }
 
+// Seat point for a cubicle desk. The COO office desk is flush with
+// the north wall (its north seat point would sit inside the wall),
+// so it uses the chair-side seat south of the desk instead.
+const deskSeatForItem = (item: FurnitureItem) =>
+  item._uid === "coo-office-desk"
+    ? {
+        x: item.x + (item.w ?? 100) / 2,
+        y: item.y + (item.h ?? 55) + 17,
+      }
+    : { x: item.x + 40, y: item.y - 5 };
+
 export const getDeskLocations = (items: FurnitureItem[]) =>
-  items
-    .filter((item) => item.type === "desk_cubicle")
-    .map((item) => ({ x: item.x + 40, y: item.y - 5 }));
+  items.filter((item) => item.type === "desk_cubicle").map(deskSeatForItem);
 
 export const getMeetingSeatLocations = (items: FurnitureItem[]) => {
   // Meeting seats are inferred from chair placement in the conference area so standup
@@ -546,8 +555,9 @@ export const resolveDeskIndexForItem = (
 ): number => {
   if (deskLocations.length === 0) return -1;
   if (item.type === "desk_cubicle") {
+    const seat = deskSeatForItem(item);
     return deskLocations.findIndex(
-      (desk) => desk.x === item.x + 40 && desk.y === item.y - 5,
+      (desk) => desk.x === seat.x && desk.y === seat.y,
     );
   }
 

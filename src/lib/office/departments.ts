@@ -26,6 +26,10 @@ export interface OfficeDepartment {
   color: string;
   /** Office interaction place this department clusters around. */
   placeId: string;
+  /** 3D office room enclosing this department's whole desk cluster. */
+  roomId: string;
+  /** Stable lead-desk furniture id inside the department room. */
+  leadDeskId: string;
 }
 
 export const OFFICE_DEPARTMENTS: readonly OfficeDepartment[] = [
@@ -35,6 +39,8 @@ export const OFFICE_DEPARTMENTS: readonly OfficeDepartment[] = [
     charter: "Priorities, roadmap, and standups",
     color: "#f59e0b",
     placeId: "meeting_room",
+    roomId: "room-strategy",
+    leadDeskId: "dept-strategy-lead-desk",
   },
   {
     id: "architecture",
@@ -42,6 +48,8 @@ export const OFFICE_DEPARTMENTS: readonly OfficeDepartment[] = [
     charter: "Runtime, settings, and trust boundary",
     color: "#2563eb",
     placeId: "server_room",
+    roomId: "room-architecture",
+    leadDeskId: "dept-architecture-lead-desk",
   },
   {
     id: "agents",
@@ -49,6 +57,8 @@ export const OFFICE_DEPARTMENTS: readonly OfficeDepartment[] = [
     charter: "Gateway adapters, skills, and delegation",
     color: "#9333ea",
     placeId: "server_room",
+    roomId: "room-agents",
+    leadDeskId: "dept-agents-lead-desk",
   },
   {
     id: "experience",
@@ -56,6 +66,8 @@ export const OFFICE_DEPARTMENTS: readonly OfficeDepartment[] = [
     charter: "3D/2D office experience",
     color: "#ec4899",
     placeId: "jukebox",
+    roomId: "room-experience",
+    leadDeskId: "dept-experience-lead-desk",
   },
   {
     id: "verification",
@@ -63,8 +75,18 @@ export const OFFICE_DEPARTMENTS: readonly OfficeDepartment[] = [
     charter: "QA gate and compliance",
     color: "#22c55e",
     placeId: "qa_lab",
+    roomId: "qa-lab",
+    leadDeskId: "dept-verification-lead-desk",
   },
 ];
+
+/** COO (Orchestrator) office: separate room + executive desk (experience). */
+export const COO_OFFICE = {
+  id: "coo-office",
+  roomId: "coo-office",
+  deskId: "coo-office-desk",
+  name: "COO (Orchestrator) Office",
+};
 
 export const OFFICE_DEPARTMENT_BY_ID: Record<DepartmentId, OfficeDepartment> =
   Object.fromEntries(OFFICE_DEPARTMENTS.map((dept) => [dept.id, dept])) as Record<

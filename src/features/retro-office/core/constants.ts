@@ -10,6 +10,8 @@ export const PHONE_BOOTH_MIGRATION_KEY = "hermes-office-phone-booth-migration-v1
 export const SMS_BOOTH_MIGRATION_KEY = "hermes-office-sms-booth-migration-v1";
 export const DEPARTMENT_AREAS_MIGRATION_KEY =
   "hermes-office-department-areas-migration-v2";
+export const DEPARTMENT_ROOMS_MIGRATION_KEY =
+  "hermes-office-department-rooms-migration-v1";
 export const ROTATION_STEP_DEG = 15;
 export const WALL_THICKNESS = 8;
 export const DOOR_THICKNESS = 8;

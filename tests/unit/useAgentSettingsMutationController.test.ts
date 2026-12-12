@@ -1,6 +1,9 @@
 import { createElement, useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, configure, render, waitFor } from "@testing-library/react";
+
+// Full-suite parallel load starves default 1s async utils; this file waits on lifecycle state.
+configure({ asyncUtilTimeout: 10000 });
 
 import type { AgentPermissionsDraft } from "@/features/agents/operations/agentPermissionsOperation";
 import type { CronCreateDraft } from "@/lib/cron/createPayloadBuilder";

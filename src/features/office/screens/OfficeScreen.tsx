@@ -66,6 +66,7 @@ import {
 import { resolveOfficeIntentSnapshot } from "@/lib/office/deskDirectives";
 import {
   normalizeOfficeHierarchyState,
+  resolveDepartmentLeadId,
   type AgentHierarchyProfile,
   type OfficeHierarchyState,
 } from "@/lib/office/hierarchy";
@@ -209,11 +210,15 @@ import {
   materializeDefaults,
   OFFICE_DEPARTMENT_DESK_ID_PREFIX,
   OFFICE_DEPARTMENT_DESK_IDS,
+  OFFICE_DEPARTMENT_SEATING_DESK_IDS,
 } from "@/features/retro-office/core/furnitureDefaults";
 import {
+  COO_OFFICE,
   OFFICE_DEPARTMENTS,
+  OFFICE_DEPARTMENT_BY_ID,
   departmentForAgent,
   departmentRoster,
+  withDemoDepartmentLeadProfiles,
 } from "@/lib/office/departments";
 import { buildOfficeSkillTriggerHoldMaps } from "@/lib/office/places";
 import type { MockPhoneCallScenario } from "@/lib/office/call/types";
@@ -423,9 +428,19 @@ const resolveOfficeMutationGuardMessage = (guardReason?: string) => {
 // materializes (RetroOffice3D buildInitialFurnitureLayout falls back to
 // materializeDefaults(layoutPreset); OfficeScreen hardcodes preset
 // "office"). Module-level so it is computed once, not per render.
-const DEFAULT_OFFICE_DESK_UIDS: string[] = materializeDefaults("office")
-  .filter((item) => item.type === "desk_cubicle")
-  .map((item) => item._uid);
+// S6-11: the known desk universe also carries every department seating
+// uid (cluster + lead + COO desks from furnitureDefaults), which the
+// defaults alone do not include for lead/COO desks (those are added by
+// the room ensures in the renderer). Seating preference below checks
+// this universe and falls back to a free cluster desk when absent.
+const DEFAULT_OFFICE_DESK_UIDS: string[] = Array.from(
+  new Set([
+    ...materializeDefaults("office")
+      .filter((item) => item.type === "desk_cubicle")
+      .map((item) => item._uid),
+    ...OFFICE_DEPARTMENT_SEATING_DESK_IDS,
+  ]),
+);
 
 const canInitiateStandup = (params: {
   hierarchy: OfficeHierarchyState;
@@ -1653,6 +1668,7 @@ export function OfficeScreen({
       // from the builder universe so builder resolution never consumes
       // department seating; the department fill below still uses them.
       if (deskUid.startsWith(OFFICE_DEPARTMENT_DESK_ID_PREFIX)) return false;
+      if (deskUid === COO_OFFICE.deskId) return false;
       const holderAgentId = deskAssignmentByDeskUid[deskUid];
       return !holderAgentId || mappedPublishedAgentIds.has(holderAgentId);
     });
@@ -1680,18 +1696,60 @@ export function OfficeScreen({
     // but no desk above (settings and builder assignments always win, and
     // are never mutated here) fill free desks from their department
     // cluster (stable dept-<dept>-desk-<n> ids from furnitureDefaults).
-    // Desks occupied in the merged map by anyone are excluded.
+    // Department leads prefer their dept lead desk
+    // (dept-<dept>-lead-desk) and the COO (Orchestrator) candidate
+    // prefers the COO office desk when free. Desks occupied in the
+    // merged map by anyone are excluded.
     const seatedAgentIds = new Set(Object.values(merged));
     const occupiedDeskUids = new Set(Object.keys(merged));
     const withDepartments: Record<string, string> = { ...merged };
     let filledDepartmentDesk = false;
+    const liveAgentIds = state.agents.map((agent) => agent.agentId);
+    const hierarchyWithDemoLeads = withDemoDepartmentLeadProfiles(
+      officeHierarchy,
+      liveAgentIds,
+    );
+    const cooCandidateAgentId = (() => {
+      for (const agent of state.agents) {
+        const role = officeHierarchy.byAgentId[agent.agentId]?.role;
+        if (role === "executive" || role === "owner") return agent.agentId;
+      }
+      if (liveAgentIds.includes("demo-orchestrator")) {
+        return "demo-orchestrator";
+      }
+      if (liveAgentIds.includes(MAIN_AGENT_ID)) return MAIN_AGENT_ID;
+      return null;
+    })();
     for (const agent of state.agents) {
       if (seatedAgentIds.has(agent.agentId)) continue;
-      const departmentId = departmentForAgent(officeHierarchy, agent.agentId);
+      if (
+        agent.agentId === cooCandidateAgentId &&
+        DEFAULT_OFFICE_DESK_UIDS.includes(COO_OFFICE.deskId) &&
+        !occupiedDeskUids.has(COO_OFFICE.deskId)
+      ) {
+        withDepartments[COO_OFFICE.deskId] = agent.agentId;
+        occupiedDeskUids.add(COO_OFFICE.deskId);
+        seatedAgentIds.add(agent.agentId);
+        filledDepartmentDesk = true;
+        continue;
+      }
+      const departmentId = departmentForAgent(hierarchyWithDemoLeads, agent.agentId);
       if (!departmentId) continue;
-      const freeDeskUid = OFFICE_DEPARTMENT_DESK_IDS[departmentId].find(
-        (deskUid) => !occupiedDeskUids.has(deskUid),
-      );
+      const leadDeskUid = OFFICE_DEPARTMENT_BY_ID[departmentId].leadDeskId;
+      const isDepartmentLead =
+        resolveDepartmentLeadId(hierarchyWithDemoLeads, departmentId) ===
+        agent.agentId;
+      const freeDeskUid =
+        (isDepartmentLead &&
+          !occupiedDeskUids.has(leadDeskUid) &&
+          DEFAULT_OFFICE_DESK_UIDS.includes(leadDeskUid)
+          ? leadDeskUid
+          : undefined) ??
+        OFFICE_DEPARTMENT_DESK_IDS[departmentId].find(
+          (deskUid) =>
+            DEFAULT_OFFICE_DESK_UIDS.includes(deskUid) &&
+            !occupiedDeskUids.has(deskUid),
+        );
       if (!freeDeskUid) continue;
       withDepartments[freeDeskUid] = agent.agentId;
       occupiedDeskUids.add(freeDeskUid);

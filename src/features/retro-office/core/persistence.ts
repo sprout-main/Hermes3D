@@ -1,6 +1,7 @@
 import {
   ATM_MIGRATION_KEY,
   DEPARTMENT_AREAS_MIGRATION_KEY,
+  DEPARTMENT_ROOMS_MIGRATION_KEY,
   GYM_ROOM_MIGRATION_KEY,
   PHONE_BOOTH_MIGRATION_KEY,
   QA_LAB_MIGRATION_KEY,
@@ -97,4 +98,11 @@ export const hasDepartmentAreasMigrationApplied = (namespace = "default") =>
 
 export const markDepartmentAreasMigrationApplied = (namespace = "default") => {
   markStorageFlag(DEPARTMENT_AREAS_MIGRATION_KEY, namespace);
+};
+
+export const hasDepartmentRoomsMigrationApplied = (namespace = "default") =>
+  hasStorageFlag(DEPARTMENT_ROOMS_MIGRATION_KEY, namespace);
+
+export const markDepartmentRoomsMigrationApplied = (namespace = "default") => {
+  markStorageFlag(DEPARTMENT_ROOMS_MIGRATION_KEY, namespace);
 };

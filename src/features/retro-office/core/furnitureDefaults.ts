@@ -14,6 +14,7 @@ import { getItemBounds, nextUid } from "@/features/retro-office/core/geometry";
 import {
   hasAtmMigrationApplied,
   hasDepartmentAreasMigrationApplied,
+  hasDepartmentRoomsMigrationApplied,
   hasGymRoomMigrationApplied,
   hasPhoneBoothMigrationApplied,
   hasQaLabMigrationApplied,
@@ -327,7 +328,7 @@ const DEFAULT_GYM_ITEMS: FurnitureSeed[] = [
     x: GYM_ROOM_END_X,
     y: EAST_WING_ROOM_TOP_Y,
     w: WALL_THICKNESS,
-    h: 220,
+    h: 200,
   },
   {
     type: "door",
@@ -340,9 +341,9 @@ const DEFAULT_GYM_ITEMS: FurnitureSeed[] = [
   {
     type: "wall",
     x: GYM_ROOM_END_X,
-    y: 300,
+    y: 320,
     w: WALL_THICKNESS,
-    h: 380,
+    h: 360,
   },
   { type: "treadmill", x: 1142, y: 90, facing: 90 },
   { type: "weight_bench", x: 1204, y: 92, facing: 90 },
@@ -356,13 +357,27 @@ const DEFAULT_GYM_ITEMS: FurnitureSeed[] = [
   { type: "plant", x: 1268, y: 622 },
 ];
 
+// S6-09 corridor (probe on buildNavGrid(materializeDefaults("office"))):
+// the gym-east/QA-west doors are widened 40->80px (gap y240-320, free
+// tunnel row11 cols51-54), but that tunnel stays a sealed pocket - the
+// kettlebell_rack pad blocks its west approach (cols48-52, rows9-11) and
+// the test_bench pad blocks its east exit (cols55-58, rows11-15); BFS
+// seen-count from ROAM_POINTS[0] is unchanged (5285). The verification
+// lead seat cell (56,24) sits in the QA south pocket, reached instead
+// through the new QA east-wall gap (y550-650) from the east wing (the
+// ROAM south loop): an 80px gap at y575-655 frees only row24, whose west
+// neighbour (59,24) is plant-pad blocked, while y550-650 frees rows23-24
+// into the pocket. Measured defaults BFS: 5285 -> 5299 cells, lead seat
+// cell seen. Persisted layouts already matching the current signatures
+// keep their sealed walls (ensure early-returns on hasCurrent); previous/
+// legacy layouts take the widened seeds via the existing replace path.
 const DEFAULT_QA_LAB_ITEMS: FurnitureSeed[] = [
   {
     type: "wall",
     x: QA_LAB_X,
     y: EAST_WING_ROOM_TOP_Y,
     w: WALL_THICKNESS,
-    h: 220,
+    h: 200,
   },
   {
     type: "door",
@@ -375,9 +390,9 @@ const DEFAULT_QA_LAB_ITEMS: FurnitureSeed[] = [
   {
     type: "wall",
     x: QA_LAB_X,
-    y: 300,
+    y: 320,
     w: WALL_THICKNESS,
-    h: 380,
+    h: 360,
   },
   {
     type: "wall",
@@ -398,7 +413,22 @@ const DEFAULT_QA_LAB_ITEMS: FurnitureSeed[] = [
     x: QA_LAB_END_X,
     y: EAST_WING_ROOM_TOP_Y,
     w: WALL_THICKNESS,
-    h: EAST_WING_ROOM_HEIGHT,
+    h: 510,
+  },
+  {
+    type: "door",
+    x: 1512,
+    y: 600,
+    w: DOOR_LENGTH,
+    h: DOOR_THICKNESS,
+    facing: 90,
+  },
+  {
+    type: "wall",
+    x: QA_LAB_END_X,
+    y: 650,
+    w: WALL_THICKNESS,
+    h: 30,
   },
   { type: "qa_terminal", x: 1374, y: 92, facing: 90 },
   { type: "device_rack", x: 1454, y: 92, facing: 180 },
@@ -464,8 +494,8 @@ const DEFAULT_LOBBY_FURNITURE: FurnitureSeed[] = [
 // 100x55 (geometry.ts), so cluster origins keep >=4 units clear of existing
 // large furniture and desks; existing furniture is never moved.
 // - strategy: west-north, near the meeting round table / meeting seats
-// - architecture: east wing south (x1950 base, y590-660; bottom 715 stays
-//   inside the 720-tall local office, CR5-01), east of the QA lab end wall
+// - architecture: east wing south (x1950 base, y590-655; bottom 710 clears
+//   the south wall inner edge 712, S6-08), east of the QA lab end wall
 //   (QA_LAB_END_X=1534), reachable around that wall's south end
 // - agents: east wing north (x1950 base, y165-240), east of the QA lab end
 //   wall, reachable only via the south loop around that wall's south end
@@ -536,6 +566,23 @@ export const OFFICE_DEPARTMENT_DESK_ID_LIST: readonly string[] = [
   ...OFFICE_DEPARTMENT_DESK_IDS.verification,
 ];
 
+/**
+ * Every desk uid department seating may assign (S6-11): the 20 cluster
+ * desks plus each department lead desk and the COO office desk. OfficeScreen
+ * checks lead/COO preference uids against its known desk universe (defaults
+ * desks union this list) and falls back to a free cluster desk when a
+ * preferred uid is absent (e.g. a persisted custom layout where the room
+ * ensure skipped an occupied spot).
+ */
+export const OFFICE_DEPARTMENT_SEATING_DESK_IDS: readonly string[] = [
+  ...OFFICE_DEPARTMENT_DESK_ID_LIST,
+  ...(Object.keys(OFFICE_DEPARTMENT_DESK_IDS) as DepartmentId[]).map(
+    (departmentId) =>
+      OFFICE_DEPARTMENT_DESK_ID_PREFIX + departmentId + "-lead-desk",
+  ),
+  "coo-office-desk",
+];
+
 const DEPARTMENT_DESK_ITEMS: FurnitureItem[] = [
   departmentDesk("strategy", 1, 225, 185),
   departmentDesk("strategy", 2, 340, 185),
@@ -543,16 +590,16 @@ const DEPARTMENT_DESK_ITEMS: FurnitureItem[] = [
   departmentDesk("strategy", 4, 340, 245),
   departmentDesk("architecture", 1, 1950, 590),
   departmentDesk("architecture", 2, 2070, 590),
-  departmentDesk("architecture", 3, 1950, 660),
-  departmentDesk("architecture", 4, 2070, 660),
+  departmentDesk("architecture", 3, 1950, 655),
+  departmentDesk("architecture", 4, 2070, 655),
   departmentDesk("agents", 1, 1950, 165),
   departmentDesk("agents", 2, 2060, 165),
   departmentDesk("agents", 3, 1950, 240),
   departmentDesk("agents", 4, 2060, 240),
-  departmentDesk("experience", 1, 110, 400),
-  departmentDesk("experience", 2, 230, 400),
-  departmentDesk("experience", 3, 350, 400),
-  departmentDesk("experience", 4, 470, 400),
+  departmentDesk("experience", 1, 110, 425),
+  departmentDesk("experience", 2, 230, 425),
+  departmentDesk("experience", 3, 350, 425),
+  departmentDesk("experience", 4, 470, 425),
   departmentDesk("verification", 1, 1420, 150),
   departmentDesk("verification", 2, 1420, 250),
   departmentDesk("verification", 3, 1420, 370),
@@ -604,7 +651,7 @@ const DEFAULT_FURNITURE: FurnitureSeed[] = [
   { type: "chair", x: 130, y: 50, facing: 0 },
   { type: "chair", x: 200, y: 90, facing: 325 },
   { type: "chair", x: 180, y: 170, facing: 240 },
-  { type: "chair", x: 120, y: 480, facing: 180 },
+  { type: "chair", x: 120, y: 470, facing: 180 },
   { type: "chair", x: 50, y: 150, facing: 105 },
   { type: "chair", x: 60, y: 80, facing: 60 },
   { type: "chair", x: 550, y: 50, facing: 0 },
@@ -1017,3 +1064,451 @@ export const ensureOfficeDepartmentAreas = (
   if (fillable.length === 0) return baseItems;
   return [...baseItems, ...fillable.map((desk) => ({ ...desk }))];
 };
+/**
+ * Department rooms (experience): each department cluster gets its own
+ * walled room enclosing the whole cluster plus a lead desk inside
+ * (verification reuses the existing QA lab room; the COO office is a
+ * separate room). Rects are outer wall bounds derived from the cluster
+ * desk coords above (desk_cubicle is 100x55) plus margins:
+ * - strategy: cluster x225-440,y185-300 -> rect x185 (40 west), y100
+ *   (85 north: lead desk 330,118 is the only free 100x55 spot in the
+ *   north strip, probed against art-room walls and easels and the
+ *   meeting table), east 480 (40 east), south 340 (40 south).
+ *   Art-room items intersecting this rect are stripped by
+ *   ensureOfficeDepartmentRooms (see below); the north and west
+ *   walls still cross the meeting round table and chairs that
+ *   already overlap the cluster footprint in the defaults, and the
+ *   south wall crosses desk_0/desk_1 tops (forced compromises,
+ *   allowlisted in the departments tests).
+ * - experience: cluster x110-570,y425-480 (moved south 25 from
+ *   y400 so the seat row at y420 is a genuinely free corridor row
+ *   between the north wall pad rows13-15 and the desk pads
+ *   rows17-19) -> rect x70 (40 west), y360 (40 north), east 720
+ *   (lead desk 590,425 same-row extension; east wall 712-720 clears
+ *   chair720,490), south 505 (25 south; the wall at y497-505
+ *   crosses the y500 desk-row tops/accessories band by 5px, forced
+ *   to contain the moved cluster; the default chair at 120,480 was
+ *   moved to y470 so it clears the south wall). The east door gap
+ *   y375-455 aligns with the seat corridor row.
+ * - agents: cluster x1950-2160,y165-295 -> rect x1910 (40 west), y125
+ *   (40 north), east 2200 (40 east), south 375 (80 south: lead desk
+ *   2088,308 in the south strip).
+ * - architecture: cluster x1950-2170,y590-710 -> rect x1910 (40 west),
+ *   y495 (95 north: lead desk 2088,503 in the north strip; no shelf
+ *   there - it would seal the door passage col79 and the seat
+ *   corridor cols78-82 rows21-22),
+ *   east 2200 (30 east), south 720 (slab edge; desks 3/4 at y655 have
+ *   bottom 710, clearing the south wall inner edge 712, S6-08).
+ * - verification: the existing QA lab outer walls (QA_LAB_X to
+ *   QA_LAB_END_X+8, y40-680); lead desk 1366,613 probed free in the
+ *   south-west interior (no new outer walls).
+ * - COO office: rect x875-1045,y205-330 probed free (north: dining
+ *   round table bottom y200 and chair at 930,180-204 clear y205;
+ *   east: phone booth starts x1053; west edge 875 keeps the x825-850
+ *   nav column south past desk_3 open; south wall y322-330 touches
+ *   beanbag1000,330 clean). The x900-1300 band is occupied by
+ *   kitchen counters and gym/QA walls (probe), hence the west
+ *   shift. Desk is a desk_cubicle w130 h55 at 883,213 flush north:
+ *   its zero nav padding leaves row11 (y275-300) as a genuine
+ *   interior corridor reachable through the south door gap
+ *   x900-980 (passage col37), with the chair south of the desk.
+ *   The 170-wide room fits no bookshelf beside the desk, so the
+ *   COO room gets plant and lamp instead of a shelf.
+ * Door gaps are 80 units (not the 40-unit door slab): buildNavGrid
+ * pads walls by 15 per side, so a 40 gap seals in the 25px nav grid
+ * (astar-verified per room in the departments tests).
+ */
+export interface DepartmentRoomRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export const DEPARTMENT_ROOM_RECTS: Record<DepartmentId, DepartmentRoomRect> =
+  {
+    strategy: { x: 185, y: 100, w: 295, h: 240 },
+    architecture: { x: 1910, y: 495, w: 290, h: 225 },
+    agents: { x: 1910, y: 125, w: 290, h: 250 },
+    experience: { x: 70, y: 360, w: 650, h: 145 },
+    verification: {
+      x: QA_LAB_X,
+      y: EAST_WING_ROOM_TOP_Y,
+      w: QA_LAB_END_X - QA_LAB_X + WALL_THICKNESS,
+      h: EAST_WING_ROOM_HEIGHT,
+    },
+  };
+
+export const COO_OFFICE_ROOM_RECT: DepartmentRoomRect = {
+  x: 875,
+  y: 205,
+  w: 170,
+  h: 125,
+};
+
+type RoomDoorSide = "north" | "south" | "east" | "west";
+
+const ROOM_DOOR_GAP = 80;
+
+const roomItem = (
+  stableId: string,
+  item: Omit<FurnitureItem, "_uid" | "id">,
+): FurnitureItem => ({ ...item, _uid: stableId, id: stableId });
+
+const buildRoomWalls = (
+  prefix: string,
+  rect: DepartmentRoomRect,
+  doorSide: RoomDoorSide,
+  doorAt: number,
+): FurnitureItem[] => {
+  const items: FurnitureItem[] = [];
+  let wallCount = 0;
+  const wall = (x: number, y: number, w: number, h: number) => {
+    if (w <= 0 || h <= 0) return;
+    wallCount += 1;
+    items.push(
+      roomItem(prefix + "-wall-" + String(wallCount), {
+        type: "wall",
+        x,
+        y,
+        w,
+        h,
+      }),
+    );
+  };
+  const horizontalWall = (y: number, hasDoor: boolean) => {
+    if (hasDoor) {
+      wall(rect.x, y, doorAt - rect.x, WALL_THICKNESS);
+      wall(
+        doorAt + ROOM_DOOR_GAP,
+        y,
+        rect.x + rect.w - (doorAt + ROOM_DOOR_GAP),
+        WALL_THICKNESS,
+      );
+    } else {
+      wall(rect.x, y, rect.w, WALL_THICKNESS);
+    }
+  };
+  const verticalWall = (x: number, hasDoor: boolean) => {
+    if (hasDoor) {
+      wall(x, rect.y, WALL_THICKNESS, doorAt - rect.y);
+      wall(
+        x,
+        doorAt + ROOM_DOOR_GAP,
+        WALL_THICKNESS,
+        rect.y + rect.h - (doorAt + ROOM_DOOR_GAP),
+      );
+    } else {
+      wall(x, rect.y, WALL_THICKNESS, rect.h);
+    }
+  };
+  horizontalWall(rect.y, doorSide === "north");
+  horizontalWall(rect.y + rect.h - WALL_THICKNESS, doorSide === "south");
+  verticalWall(rect.x, doorSide === "west");
+  verticalWall(rect.x + rect.w - WALL_THICKNESS, doorSide === "east");
+  const doorId = prefix + "-door";
+  if (doorSide === "north" || doorSide === "south") {
+    items.push(
+      roomItem(doorId, {
+        type: "door",
+        x: doorAt + ROOM_DOOR_GAP / 2 - DOOR_LENGTH / 2,
+        y: doorSide === "north" ? rect.y : rect.y + rect.h - DOOR_THICKNESS,
+        w: DOOR_LENGTH,
+        h: DOOR_THICKNESS,
+        facing: 0,
+      }),
+    );
+  } else {
+    const wallX =
+      doorSide === "west" ? rect.x : rect.x + rect.w - WALL_THICKNESS;
+    items.push(
+      roomItem(doorId, {
+        type: "door",
+        x: wallX + WALL_THICKNESS / 2 - DOOR_LENGTH / 2,
+        y: doorAt + ROOM_DOOR_GAP / 2 - DOOR_THICKNESS / 2,
+        w: DOOR_LENGTH,
+        h: DOOR_THICKNESS,
+        facing: 90,
+      }),
+    );
+  }
+  return items;
+};
+
+const buildRoomRug = (
+  prefix: string,
+  rect: DepartmentRoomRect,
+): FurnitureItem =>
+  roomItem(prefix + "-rug", {
+    type: "rug",
+    x: rect.x + 20,
+    y: rect.y + 20,
+    w: rect.w - 40,
+    h: rect.h - 40,
+  });
+
+interface RoomAccessorySeed {
+  kind: "chair" | "monitor" | "plant" | "lamp" | "shelf";
+  x: number;
+  y: number;
+  w?: number;
+  h?: number;
+  facing?: number;
+}
+
+const ACCESSORY_TYPE: Record<RoomAccessorySeed["kind"], string> = {
+  chair: "chair",
+  monitor: "computer",
+  plant: "plant",
+  lamp: "lamp",
+  shelf: "bookshelf",
+};
+
+const buildAccessories = (
+  prefix: string,
+  accessories: RoomAccessorySeed[],
+): FurnitureItem[] =>
+  accessories.map((accessory) => {
+    const item: Omit<FurnitureItem, "_uid" | "id"> = {
+      type: ACCESSORY_TYPE[accessory.kind],
+      x: accessory.x,
+      y: accessory.y,
+    };
+    if (accessory.w !== undefined) item.w = accessory.w;
+    if (accessory.h !== undefined) item.h = accessory.h;
+    if (accessory.facing !== undefined) item.facing = accessory.facing;
+    else if (accessory.kind === "chair") item.facing = 180;
+    return roomItem(prefix + "-" + accessory.kind, item);
+  });
+
+const ensureRoomCandidates = (
+  items: FurnitureItem[],
+  candidates: FurnitureItem[],
+  namespace = "default",
+): FurnitureItem[] => {
+  if (hasDepartmentRoomsMigrationApplied(namespace)) return items;
+  const presentIds = new Set<string>();
+  for (const item of items) {
+    presentIds.add(item._uid);
+    if (typeof item.id === "string" && item.id.length > 0) {
+      presentIds.add(item.id);
+    }
+  }
+  const missing = candidates.filter(
+    (candidate) => !presentIds.has(candidate._uid),
+  );
+  if (missing.length === 0) return items;
+  // Walls, doors and rugs are placed by rect (they may border or cross
+  // the pre-existing furniture documented per room above); desks and
+  // accessories are skipped when their probed spot is occupied in the
+  // current layout (department-areas occupancy pattern).
+  // Rugs are floor coverings under furniture, never blockers, and
+  // already-present room items (walls, desk decor) do not block
+  // re-adding a deleted room item next to them.
+  const blockers = items.filter(
+    (item) =>
+      item.type !== "rug" &&
+      !item._uid.startsWith("room-") &&
+      !item._uid.startsWith("coo-office-") &&
+      !item._uid.startsWith("dept-"),
+  );
+  const fillable = missing.filter(
+    (candidate) =>
+      candidate.type === "wall" ||
+      candidate.type === "door" ||
+      candidate.type === "rug" ||
+      !deskOverlapsExisting(candidate, blockers),
+  );
+  if (fillable.length === 0) return items;
+  return [...items, ...fillable];
+};
+
+const buildDepartmentRoomItems = (params: {
+  departmentId: DepartmentId;
+  doorSide: RoomDoorSide;
+  doorAt: number;
+  leadDesk: { x: number; y: number };
+  accessories: RoomAccessorySeed[];
+}): FurnitureItem[] => {
+  const rect = DEPARTMENT_ROOM_RECTS[params.departmentId];
+  const prefix = "room-" + params.departmentId;
+  return [
+    ...buildRoomWalls(prefix, rect, params.doorSide, params.doorAt),
+    buildRoomRug(prefix, rect),
+    roomItem("dept-" + params.departmentId + "-lead-desk", {
+      type: "desk_cubicle",
+      x: params.leadDesk.x,
+      y: params.leadDesk.y,
+    }),
+    ...buildAccessories(prefix, [
+      {
+        kind: "monitor",
+        x: params.leadDesk.x + 35,
+        y: params.leadDesk.y + 15,
+      },
+      ...params.accessories,
+    ]),
+  ];
+};
+
+/**
+ * Adds the four walled department rooms (strategy, architecture,
+ * agents, experience) around the existing desk clusters, each with a
+ * lead desk inside. Flag-gated like the other ensure helpers: once
+ * the rooms migration flag is marked on mount, deliberate deletions
+ * stay deleted. Idempotent by stable id; same reference returned
+ * when nothing is added.
+ */
+/**
+ * Art-room items whose bounds intersect the strategy room rect are
+ * stripped when the rooms are ensured: the art room walls and easels
+ * otherwise compartment the strategy interior (their nav pads seal
+ * every desk seat) and cross the room walls. Art items north of the
+ * rect (north wall strip, plant at 280,60) are untouched.
+ */
+const stripArtItemsInsideStrategyRoom = (
+  items: FurnitureItem[],
+): FurnitureItem[] => {
+  const rect = DEPARTMENT_ROOM_RECTS.strategy;
+  const rectBounds = { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
+  const signatures = new Set(
+    DEFAULT_ART_ROOM_ITEMS.filter((seed) =>
+      boundsOverlap(
+        getItemBounds({ ...seed, _uid: "art-seed" }),
+        rectBounds,
+      ),
+    ).map(createFurnitureSignature),
+  );
+  if (signatures.size === 0) return items;
+  const stripped = items.filter(
+    (item) => !signatures.has(createFurnitureSignature(item)),
+  );
+  return stripped.length === items.length ? items : stripped;
+};
+
+export const ensureOfficeDepartmentRooms = (
+  items: FurnitureItem[],
+  namespace = "default",
+): FurnitureItem[] => {
+  if (hasDepartmentRoomsMigrationApplied(namespace)) return items;
+  const baseItems = stripArtItemsInsideStrategyRoom(items);
+  const candidates = [
+    ...buildDepartmentRoomItems({
+      departmentId: "strategy",
+      doorSide: "east",
+      doorAt: 220,
+      leadDesk: { x: 330, y: 118 },
+      accessories: [
+        { kind: "chair", x: 435, y: 143, facing: 270 },
+        { kind: "plant", x: 448, y: 258 },
+        { kind: "lamp", x: 442, y: 176 },
+      ],
+    }),
+    ...buildDepartmentRoomItems({
+      departmentId: "architecture",
+      doorSide: "north",
+      doorAt: 1950,
+      leadDesk: { x: 2088, y: 503 },
+      // No shelf in the north strip: its bounds and nav pad would
+      // seal the north door axis (door passage col79) and the seat
+      // corridor (cols78-82, rows21-22) between door and lead desk.
+      accessories: [
+        { kind: "chair", x: 2126, y: 563, facing: 0 },
+        { kind: "plant", x: 1918, y: 688 },
+        { kind: "lamp", x: 1918, y: 590 },
+      ],
+    }),
+    ...buildDepartmentRoomItems({
+      departmentId: "agents",
+      doorSide: "south",
+      doorAt: 1950,
+      leadDesk: { x: 2088, y: 308 },
+      accessories: [
+        { kind: "chair", x: 2059, y: 323, facing: 90 },
+        { kind: "plant", x: 2168, y: 133 },
+        { kind: "lamp", x: 1918, y: 133 },
+      ],
+    }),
+    ...buildDepartmentRoomItems({
+      departmentId: "experience",
+      doorSide: "east",
+      doorAt: 375,
+      leadDesk: { x: 590, y: 425 },
+      accessories: [
+        { kind: "chair", x: 628, y: 396 },
+        { kind: "plant", x: 78, y: 376 },
+        { kind: "lamp", x: 78, y: 467 },
+      ],
+    }),
+  ];
+  return ensureRoomCandidates(baseItems, candidates, namespace);
+};
+
+/**
+ * Adds the verification lead desk inside the existing QA lab room
+ * (no new outer walls): probed free south-west interior spot plus
+ * chair, monitor, shelf, plant and lamp. Same flag gate and
+ * idempotency as ensureOfficeDepartmentRooms.
+ */
+export const ensureOfficeVerificationLeadDesk = (
+  items: FurnitureItem[],
+  namespace = "default",
+): FurnitureItem[] => {
+  if (hasDepartmentRoomsMigrationApplied(namespace)) return items;
+  const candidates = [
+    roomItem("dept-verification-lead-desk", {
+      type: "desk_cubicle",
+      x: 1366,
+      y: 613,
+    }),
+    ...buildAccessories("room-verification", [
+      { kind: "chair", x: 1404, y: 584 },
+      { kind: "monitor", x: 1401, y: 628 },
+      // S6-09: shelf sits in the north-east interior (pad cols58-61
+      // rows4-8, no seat pocket there); its former 1476,560 spot pad-
+      // sealed the QA east-door tunnel (cols58-61, rows21-25).
+      { kind: "shelf", x: 1476, y: 125, w: 50, h: 60 },
+      { kind: "plant", x: 1366, y: 558 },
+      { kind: "lamp", x: 1366, y: 500 },
+    ]),
+  ];
+  return ensureRoomCandidates(items, candidates, namespace);
+};
+
+/**
+ * Adds the COO (Orchestrator) office: walled room with south door,
+ * rug, desk, chair, monitor, plant and lamp (no bookshelf fits in
+ * this room; see rect derivation above). The desk is a desk_cubicle
+ * with an explicit 130x55 footprint: executive_desk is invisible to
+ * the cubicle-only desk pipeline (deskItems, getDeskLocations,
+ * desk assignment and monitor linkage), and the cubicle zero nav
+ * padding leaves a genuine south corridor row inside the room.
+ * Same flag gate and idempotency as ensureOfficeDepartmentRooms.
+ */
+export const ensureOfficeCooOffice = (
+  items: FurnitureItem[],
+  namespace = "default",
+): FurnitureItem[] => {
+  if (hasDepartmentRoomsMigrationApplied(namespace)) return items;
+  const prefix = "coo-office";
+  const candidates = [
+    ...buildRoomWalls(prefix, COO_OFFICE_ROOM_RECT, "south", 900),
+    buildRoomRug(prefix, COO_OFFICE_ROOM_RECT),
+    roomItem("coo-office-desk", {
+      type: "desk_cubicle",
+      x: 883,
+      y: 213,
+      w: 130,
+      h: 55,
+    }),
+    ...buildAccessories(prefix, [
+      { kind: "chair", x: 931, y: 273, facing: 0 },
+      { kind: "monitor", x: 933, y: 228 },
+      { kind: "plant", x: 1013, y: 213 },
+      { kind: "lamp", x: 1007, y: 282 },
+    ]),
+  ];
+  return ensureRoomCandidates(items, candidates, namespace);
+};
+
+

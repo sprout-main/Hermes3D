@@ -116,3 +116,15 @@ Ask the main thread e.g.: "Have verification/code-reviewer review the agents dep
 
 - COO nomenclature: main thread title is COO (Chief Operating Officer), function Orchestrator (demo-orchestrator id retained for protocol compat, display role COO (Orchestrator)); User is Founder/Owner (CEO).
 - HQ expansion: 3D canvas 1800->2400 east wing (agents/architecture clusters relocated, local floor/camera/snapshot derived from CANVAS_W), Pixel HQ 56->68 cols east wing with Agents/Architecture zones, signature-match relocation migration v2 for persisted layouts, astar reachability tests.
+
+## Sprint 6 (completed 2026-12-12)
+
+- Department rooms: each department has its own enclosed room in 3D (strategy, experience, agents, architecture clusters walled with door gaps + lead desk inside; verification room is the QA lab with lead desk inside) and the COO (Orchestrator) has a separate executive office (coo-office). Pixel HQ mirrors all six rooms (east wing stacked COO/agents/architecture, west strategy/experience partitions, qa-lab verification room).
+- Seating: dept leads prefer their in-room lead desk, COO candidate prefers coo-office-desk, members fill in-room cluster desks; builder/settings precedence preserved, occupancy-safe.
+- Reachability: strict BFS/astar tests from ROAM origin to lead+member seats (strategy desk-1/3 and verification member pockets remain pre-existing pad-sealed pockets documented in tests; verification lead reachable via new QA east-wall gap in fresh layouts).
+
+### Remaining follow-ups (Sprint 7 candidates)
+- Full builder furniture/layout port into /office + PixelOffice2D department seating assignment (pixel rooms are map-level today).
+- True live-layout desk universe for custom layouts; persisted-layout QA corridor applies to fresh/legacy layouts (current-signature layouts keep sealed walls).
+- Chat-text delegation gateway-side gating; canReview enforcement surface.
+- 2D standup speaker-flow parity beyond board enablement.

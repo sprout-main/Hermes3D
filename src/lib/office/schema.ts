@@ -433,7 +433,9 @@ export const createStarterOfficeMap = (params: {
   // kind with a name, so these need no renderer or normalizer changes.
   // Starter zones are labels only: rectangles approximate department
   // areas, capacity (4) matches the 3D cluster size, but they are not
-  // the same coordinates/map as the 3D department desk clusters.
+  // the same coordinates/map as the 3D department desk clusters. The
+  // COO (Orchestrator) office zone likewise is a capacity-1 label;
+  // the real COO room is the coo-office room in furnitureDefaults.
   const departmentZone = (
     departmentId: string,
     name: string,
@@ -476,6 +478,20 @@ export const createStarterOfficeMap = (params: {
       { x: 980, y: 780 },
       { x: 520, y: 780 },
     ]),
+    {
+      id: "zone_coo_office",
+      type: "desk_zone",
+      name: "COO (Orchestrator) Office",
+      shape: {
+        points: [
+          { x: 680, y: 120 },
+          { x: 980, y: 120 },
+          { x: 980, y: 270 },
+          { x: 680, y: 270 },
+        ],
+      },
+      capacity: 1,
+    },
   ];
 
   return {
