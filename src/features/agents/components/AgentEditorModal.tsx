@@ -188,6 +188,7 @@ const HierarchyAssignmentPanel = ({
         // Clearing the team clears the department too (CR2-13): never fall
         // back to a stale existing departmentId.
         departmentId: selectedTeam?.departmentId ?? null,
+        ...(existingProfile?.model ? { model: existingProfile.model } : {}),
       });
       // Lead/manager ride the existing save payload (CR2-14).
       const profile = {
@@ -308,6 +309,9 @@ const HierarchyAssignmentPanel = ({
               ))}
           </select>
         </label>
+        <div className="rounded-md border border-border/50 bg-background/40 px-3 py-2.5 text-xs text-muted-foreground">
+          Model: {existingProfile?.model || "Firm model / server default"}
+        </div>
         <div className="rounded-md border border-border/50 bg-background/40 px-3 py-2.5">
           <div className="text-xs font-medium text-foreground">
             Authority (derived from role)

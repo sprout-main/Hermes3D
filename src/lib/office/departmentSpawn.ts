@@ -17,6 +17,7 @@ export interface SpawnProfileDraft {
   teamId: DepartmentId;
   departmentId: DepartmentId;
   reportsToAgentId: string;
+  model?: string;
 }
 
 export interface SpawnOrder {
@@ -26,6 +27,7 @@ export interface SpawnOrder {
   roleClass: OfficeHierarchyRole;
   title: string;
   characteristics: string;
+  model?: string;
   taskSummary: string;
   /** Numbered guidelines for the receiving department and role class. */
   guidelines: string[];
@@ -36,6 +38,7 @@ export interface BuildSpawnOrderOptions {
   roleClass?: OfficeHierarchyRole;
   title?: string;
   characteristics?: string;
+  model?: string;
 }
 
 const SPAWN_ROLE_CLASSES: readonly OfficeHierarchyRole[] = [
@@ -111,6 +114,7 @@ export function buildSpawnOrder(
     `${departmentName} Member`;
   const title = trimmedOrEmpty(opts?.title) || defaultTitle;
   const characteristics = trimmedOrEmpty(opts?.characteristics) || task;
+  const model = trimmedOrEmpty(opts?.model) || undefined;
   return {
     departmentId,
     fromLeadId: leadId,
@@ -118,6 +122,7 @@ export function buildSpawnOrder(
     roleClass,
     title,
     characteristics,
+    ...(model ? { model } : {}),
     taskSummary: task,
     guidelines: guidelinesForRole(
       departmentId,
@@ -128,6 +133,7 @@ export function buildSpawnOrder(
       teamId: departmentId,
       departmentId,
       reportsToAgentId: leadId,
+      ...(model ? { model } : {}),
     },
   };
 }

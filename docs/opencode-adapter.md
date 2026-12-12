@@ -29,7 +29,10 @@ OpenCode server v2  (default http://127.0.0.1:4096, autostarted if down)
   POST /api/session/:id/interrupt  chat.abort
   POST /api/session/:id/model      sessions.patch model switch
   DELETE /api/session/:id          sessions.reset
-  GET  /api/model           models.list (settings stripped, never forwarded)
+  GET  /api/model           models.list catalog (settings stripped, never forwarded)
+  GET  /api/provider        configured providers: activation "enabled" or a settings.apiKey
+  GET  /api/credential      active integrations -> configured providers (values never forwarded)
+  GET  /api/config          server default model + config providers/agent models (array root)
   GET  /api/skill           skills.status
 ```
 
@@ -38,6 +41,23 @@ Routes above were probed empirically against opencode v2.3.2
 password on that instance only). Non-`/api` paths return the web SPA HTML,
 and `/api/health` is 404 — `/api/info` is the health route. Full probe notes
 are in the header comment of `server/opencode-adapter.js`.
+
+## models.list filtering (2026-12-12)
+
+`models.list` forwards only models from providers configured on the connected
+OpenCode instance (provider `activation: "enabled"` or a non-empty
+`settings.apiKey`, an `active` `/api/credential`, a config `providers` key, an
+agent-configured model provider, or the server default model's provider), and
+pins the server default model (`/api/config` `info.model`, normalized to
+`{providerID, model}`) first — the Studio combobox defaults to the first entry,
+so an unfiltered catalog previously defaulted to an unconfigured provider that
+then failed on connect. Discovery is cached 60s (single-flight); secret values
+are never forwarded or logged, only provider ids are retained. If no
+configured provider is discoverable but a default model is known, only the
+default model's provider is offered; if neither is discoverable the full
+catalog is returned. `resolveModelRef` applies the same set as defense in
+depth: `chat.send` silently falls back to the server default for an
+unconfigured-provider model, while `sessions.patch` returns `not_found` (CR-10).
 
 ## Environment
 

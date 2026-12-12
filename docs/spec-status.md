@@ -42,3 +42,8 @@ Hash basis (CR-20, corrected 2026-12-11): SHA-256 over LF-normalized UTF-8 bytes
 ## OpenCode backend mode (2026-12-12)
 
 First-class Studio backend: adapterType `opencode` (settings + gateway hello parsing accept it; chat uses the WebSocket gateway path, only `custom` uses the HTTP runtime path). Adapter `server/opencode-adapter.js` hello reports adapterType `opencode`; connect via the OpenCode backend button at `ws://localhost:18789` (`npm run opencode-adapter`, auto-starts a local `opencode serve`). Firm agent ids get synthesized hierarchy profiles (leads/members by department) so the Departments panel resolves leads in OpenCode mode.
+
+
+## Firm model policy (Sprint 8.5, 2026-12-12)
+
+`gateway.firmModel` (Studio settings, composite `provider/model` id) is the firm default: OpenCode adapter precedence is explicit configured UI model > firm model (when configured) > OpenCode server default; unconfigured firm model is ignored safely. Spawn packets carry per-order `model` (lead-chosen in the Agents-page packet form, default firm/server default), applied as the spawned agent's hierarchy profile model. Agent editor shows the inherited firm model and preserves explicit per-agent model overrides.

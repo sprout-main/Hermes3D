@@ -29,7 +29,7 @@ const adapter = (await import("../../server/opencode-adapter.js")) as unknown as
   ) => Promise<{ type: string; id: string; ok: boolean; payload?: Record<string, unknown>; error?: { code?: string; message?: string } }>;
   buildHelloOk: () => Promise<Record<string, unknown>>;
   _setFetchImplForTests: (fn: unknown) => void;
-  _resetStateForTests: () => void;
+  _resetStateForTests: (options?: { keepSessionSettings?: boolean }) => void;
   _internals: Internals;
 };
 const { handleMethod } = adapter;
@@ -128,6 +128,7 @@ function writeRegistry(sessions: Record<string, unknown>) {
 
 beforeEach(() => {
   tempDir = mkdtempSync(path.join(tmpdir(), "opencode-adapter-test-"));
+  process.env.OPENCODE_ADAPTER_SETTINGS_FILE = path.join(tempDir, "settings.json");
   sessionsFile = path.join(tempDir, "sessions.json");
   process.env.OPENCODE_ADAPTER_SESSIONS_FILE = sessionsFile;
   process.env.OPENCODE_SERVER_AUTOSTART = "false";
@@ -149,6 +150,7 @@ afterEach(() => {
   delete process.env.OPENCODE_SERVER_PASSWORD;
   delete process.env.OPENCODE_PASSWORD;
   delete process.env.OPENCODE_BIN;
+  delete process.env.OPENCODE_ADAPTER_SETTINGS_FILE;
   rmSync(tempDir, { recursive: true, force: true });
 });
 
@@ -1295,6 +1297,260 @@ describe("opencode-gateway-adapter", () => {
     expect(response.payload).toMatchObject({
       models: [{ id: "big-pickle", name: "Big Pickle", provider: "opencode" }],
     });
+  });
+
+  // 2026-12-12 configured-provider discovery mocks. Shapes follow the routes
+  // probed on opencode v2.3.2 (/api/provider activation, /api/credential active
+  // flags, /api/config info.model). Every secret value carries a
+  // "-should-not-leak" marker so leakage assertions stay meaningful.
+  const configuredCatalogBody = {
+    data: [
+      {
+        id: "openai/gpt-6.3-astra-fast",
+        modelID: "openai/gpt-6.3-astra-fast",
+        providerID: "kilo",
+        name: "Kilo Fast",
+        settings: { apiKey: "kilo-catalog-secret-should-not-leak" },
+      },
+      {
+        id: "google-model",
+        modelID: "google-model",
+        providerID: "google",
+        name: "Google Model",
+        settings: { apiKey: "google-catalog-secret-should-not-leak" },
+      },
+      { id: "other-model", modelID: "other-model", providerID: "otherprov", name: "Other Model" },
+      { id: "second-omni", modelID: "second-omni", providerID: "omniroute", name: "Omni Second" },
+      {
+        id: "coding-free-peak",
+        modelID: "coding-free-peak",
+        providerID: "omniroute",
+        name: "OmniRoute Coding (Free)",
+        settings: { apiKey: "omni-catalog-secret-should-not-leak" },
+      },
+    ],
+  };
+  const configuredProviderBody = {
+    data: [
+      { id: "kilo", activation: "auto", settings: { baseURL: "https://api.kilo.ai/api/gateway" } },
+      {
+        id: "omniroute",
+        activation: "enabled",
+        settings: {
+          apiKey: "omni-provider-secret-should-not-leak",
+          baseURL: "http://localhost:20128/v1",
+        },
+      },
+      { id: "otherprov", activation: "auto", settings: {} },
+    ],
+  };
+  const configuredCredentialBody = {
+    data: [
+      {
+        id: "cred_kilo",
+        integrationID: "kilo",
+        label: "Kilo Gateway",
+        active: false,
+        value: { type: "key", key: "kilo-cred-secret-should-not-leak" },
+      },
+      {
+        id: "cred_google",
+        integrationID: "google",
+        label: "API key",
+        active: true,
+        value: { type: "key", key: "google-cred-secret-should-not-leak" },
+      },
+    ],
+  };
+  const configuredConfigBody = [
+    {
+      type: "document",
+      path: "C:\\Users\\test\\.config\\opencode\\opencode.jsonc",
+      info: {
+        model: { providerID: "omniroute", model: "coding-free-peak" },
+        providers: { omniroute: { name: "OmniRoute" } },
+        agents: { build: { model: { providerID: "opencode", model: "big-pickle" } } },
+      },
+    },
+    { type: "directory", path: "C:\\Users\\test\\.config\\opencode" },
+    {
+      type: "document",
+      path: "E:\\3d\\.opencode\\opencode.jsonc",
+      info: { instructions: ["TEAM_PLAN.md"] },
+    },
+  ];
+  function configuredDiscoveryRoutes(): MockRoute[] {
+    return [
+      { path: "/api/model", body: configuredCatalogBody },
+      { path: "/api/provider", body: configuredProviderBody },
+      { path: "/api/credential", body: configuredCredentialBody },
+      { path: "/api/config", body: configuredConfigBody },
+    ];
+  }
+
+  it("models.list filters to configured providers, pins the server default first, strips secrets, and caches discovery for 60s", async () => {
+    adapter._setFetchImplForTests(makeFetchMock(configuredDiscoveryRoutes(), calls));
+    const response = await handleMethod("models.list", {}, "mf1", () => {});
+    expect(response).toMatchObject({ ok: true });
+    const models = (response.payload as { models: Array<{ id: string; name: string; provider: string }> }).models;
+    // Default model pinned first (combobox defaults to entry 0), then the
+    // remaining configured-provider models in catalog order: google via its
+    // active credential, omniroute via activation/config. Kilo (auto +
+    // inactive credential) and otherprov (auto, nothing configured) are out.
+    expect(models.map((m) => m.id)).toEqual(["coding-free-peak", "google-model", "second-omni"]);
+    expect(models.every((m) => m.provider === "omniroute" || m.provider === "google")).toBe(true);
+    expect(models[0]).toMatchObject({ id: "coding-free-peak", name: "OmniRoute Coding (Free)", provider: "omniroute" });
+    expect(JSON.stringify(response.payload)).not.toContain("should-not-leak");
+    expect(findCalls(calls, "GET", "/api/provider")).toHaveLength(1);
+    expect(findCalls(calls, "GET", "/api/credential")).toHaveLength(1);
+    expect(findCalls(calls, "GET", "/api/config")).toHaveLength(1);
+
+    const second = await handleMethod("models.list", {}, "mf2", () => {});
+    expect(second).toMatchObject({ ok: true });
+    // Within the 60s TTL the discovery routes are not re-probed.
+    expect(findCalls(calls, "GET", "/api/provider")).toHaveLength(1);
+    expect(findCalls(calls, "GET", "/api/credential")).toHaveLength(1);
+    expect(findCalls(calls, "GET", "/api/config")).toHaveLength(1);
+  });
+
+  it("sessions.patch accepts a model on a configured provider and applies it upstream", async () => {
+    writeRegistry({
+      "agent:build:main": {
+        officeAgentId: "build",
+        opencodeAgentId: "build",
+        opencodeSessionId: "ses_patchomni",
+        updatedAt: 7,
+      },
+    });
+    adapter._setFetchImplForTests(
+      makeFetchMock(
+        [
+          ...configuredDiscoveryRoutes(),
+          { method: "POST", path: "/api/session/ses_patchomni/model", status: 204, body: undefined },
+        ],
+        calls
+      )
+    );
+    const response = await handleMethod(
+      "sessions.patch",
+      { key: "agent:build:main", model: "omniroute/coding-free-peak" },
+      "spo1",
+      () => {}
+    );
+    expect(response).toMatchObject({
+      ok: true,
+      payload: { ok: true, key: "agent:build:main", resolved: { model: "omniroute/coding-free-peak", modelProvider: "omniroute" } },
+    });
+    expect(JSON.stringify(response.payload)).not.toContain("should-not-leak");
+    const modelCalls = findCalls(calls, "POST", "/api/session/ses_patchomni/model");
+    expect(modelCalls).toHaveLength(1);
+    expect(modelCalls[0]?.body).toMatchObject({ model: { providerID: "omniroute", id: "coding-free-peak" } });
+  });
+
+  it("sessions.patch rejects a model on an unconfigured provider as not_found (CR-10 extension) and never calls upstream", async () => {
+    writeRegistry({
+      "agent:build:main": {
+        officeAgentId: "build",
+        opencodeAgentId: "build",
+        opencodeSessionId: "ses_patchkilo",
+        updatedAt: 7,
+      },
+    });
+    adapter._setFetchImplForTests(
+      makeFetchMock(
+        [
+          ...configuredDiscoveryRoutes(),
+          { method: "POST", path: "/api/session/ses_patchkilo/model", status: 204, body: undefined },
+        ],
+        calls
+      )
+    );
+    const response = await handleMethod(
+      "sessions.patch",
+      { key: "agent:build:main", model: "kilo/openai/gpt-6.3-astra-fast" },
+      "spk1",
+      () => {}
+    );
+    expect(response).toMatchObject({ ok: false, error: { code: "not_found" } });
+    expect(findCalls(calls, "POST", "/api/session/ses_patchkilo/model")).toHaveLength(0);
+  });
+
+  it("chat.send with an unconfigured-provider settings model creates the session without a model (server default) and still replies", async () => {
+    // Phase 1: discovery unavailable (every route 404) -> the legacy
+    // degradation path accepts the parsed kilo ref and stores it as the
+    // session settings model, seeding the defense-in-depth scenario.
+    adapter._setFetchImplForTests(makeFetchMock([], calls));
+    const patch = await handleMethod(
+      "sessions.patch",
+      { key: "agent:build:main", model: "kilo/openai/gpt-6.3-astra-fast" },
+      "cdp1",
+      () => {}
+    );
+    expect(patch).toMatchObject({ ok: true, payload: { resolved: { modelProvider: "kilo" } } });
+
+    // Phase 2: discovery now reports only omniroute/google configured.
+    // Reset the discovery cache but keep the stored settings model.
+    adapter._resetStateForTests({ keepSessionSettings: true });
+    calls = [];
+    const events: Array<Record<string, unknown>> = [];
+    let prompted = false;
+    adapter._setFetchImplForTests(
+      makeFetchMock(
+        [
+          { path: "/api/agent", body: agentListBody },
+          ...configuredDiscoveryRoutes(),
+          {
+            method: "POST",
+            path: "/api/session",
+            body: { data: { id: "ses_chatdef1", agent: "build" } },
+          },
+          {
+            method: "POST",
+            path: "/api/session/ses_chatdef1/prompt",
+            handler: () => {
+              prompted = true;
+              return { body: { data: { id: "msg_1", type: "user", payload: { text: "hello" } } } };
+            },
+          },
+          { method: "POST", path: "/api/experimental/session/ses_chatdef1/wait", status: 204, body: undefined },
+          {
+            path: "/api/session/ses_chatdef1/message",
+            body: () =>
+              prompted
+                ? {
+                    data: [
+                      {
+                        id: "msg_3",
+                        type: "assistant",
+                        agent: "build",
+                        model: { id: "coding-free-peak", providerID: "omniroute" },
+                        content: [{ type: "text", text: "reply via server default" }],
+                        finish: "stop",
+                      },
+                      { id: "msg_2", type: "user", text: "hello" },
+                    ],
+                    cursor: { previous: null, next: null },
+                  }
+                : { data: [], cursor: { previous: null, next: null } },
+          },
+        ],
+        calls
+      )
+    );
+    await handleMethod(
+      "chat.send",
+      { sessionKey: "agent:build:main", message: "hello", idempotencyKey: "run-chatdef" },
+      "cdc1",
+      (frame) => events.push(frame as Record<string, unknown>)
+    );
+    await vi.waitFor(() => {
+      expect(events.some((e) => e.event === "chat" && (e.payload as { state?: string })?.state === "final")).toBe(true);
+    });
+    expect(events.some((e) => (e.payload as { state?: string })?.state === "error")).toBe(false);
+    const createCalls = findCalls(calls, "POST", "/api/session");
+    expect(createCalls).toHaveLength(1);
+    expect(createCalls[0]?.body).toMatchObject({ agent: "build" });
+    expect(createCalls[0]?.body).not.toHaveProperty("model");
   });
 
   it("CR-07 ocFetch caps oversized upstream bodies", async () => {

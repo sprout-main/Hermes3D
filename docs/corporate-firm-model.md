@@ -485,3 +485,8 @@ Hello events are now `chat`/`presence` only (`:1421`).
 ## 9. OpenCode backend mode (first-class, 2026-12-12)
 
 Hermes3D Studio now treats `opencode` as a first-class backend alongside Hermes/Demo: the OpenCode adapter reports adapterType `opencode`, chat travels the gateway WebSocket (only `custom` uses the HTTP runtime path), and the connect screens offer an OpenCode backend button (`ws://localhost:18789`). Firm agents (sanitized dept-role ids) get synthesized hierarchy profiles, so department leads resolve in the Departments panel and seating in OpenCode mode, and the COO candidate includes the `build` agent.
+
+
+## 10. Firm model policy (2026-12-12)
+
+The COO sets one firm model in Studio gateway settings (`gateway.firmModel`, composite provider/model id). The OpenCode adapter applies it to every new office session unless that session explicitly selected a configured model; department leads may override per spawn order (packet `model`, restricted to configured providers). Agent editor hierarchy profiles may carry a per-agent model override, preserved on save; otherwise agents inherit the firm model.

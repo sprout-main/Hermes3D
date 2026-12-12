@@ -26,11 +26,44 @@
  *   POST /api/session/:id/model {model:{providerID,id}} 204 (bare ref without "model" key: 400)
  *   DELETE /api/session/:id                   204
  *   GET  /api/model                           200 {location,data:[{id,modelID,providerID,name,type,...settings}]}
- *                                               (settings may contain apiKey values: never forwarded)
+ *                                               (settings may contain apiKey values: never forwarded; entries carry no
+ *                                               default/isDefault/featured flag: probed zero true on opencode v2.3.2)
+ *   GET  /api/provider                        200 {location,data:[{id,integrationID?,name,activation,package,settings,headers?}]}
+ *                                               activation "enabled" = explicitly enabled (a config providers entry or a
+ *                                               built-in with an injected key); "auto" = catalog provider, usable only
+ *                                               with an active credential (below). settings may contain apiKey: never forwarded.
+ *   GET  /api/credential                      200 {data:[{id,integrationID,label,active,value:{type:"key",key,metadata?}}]}
+ *                                               active === true marks a connected/authenticated integration (its id is a
+ *                                               configured provider id). Credential values are secrets: never forwarded/logged.
+ *   GET  /api/integration                     200 {location,data:[{id,name,methods,connections}]} auth-method catalog;
+ *                                               loads asynchronously after boot (can be empty initially): not used for filtering.
+ *   GET  /api/config                          200 [{type:"document"|"directory",path,info?}] (array root, NOT {data})
+ *                                               info.model is the server default model, normalized by the server to
+ *                                               {providerID,model} (the config-file string "provider/model" is also handled);
+ *                                               info.providers keys and info.agents.*.model mark configured providers.
+ *                                               info may contain provider apiKey values: never forwarded.
+ *   GET  /api/config/providers | /api/providers/auth | /api/auth | /api/providers   404 (probed: do not exist)
+ *   POST /api/session (no model passed)       200 {data:{id,...}} with NO model field (probed {} and {agent}):
+ *                                               the default model is never taken from the session-create response.
  *   GET  /api/skill                           200 {location,data:[...]}
  *   GET  /api/event                           200 text/event-stream {id,type:"session.*",data:{...}}
  *                                               (v1 adapter does not translate SSE; see chat.send sync-then-emit)
  *   non-/api paths                            200 text/html SPA fallback (not API routes)
+ *
+ * models.list filtering (2026-12-12): the /api/model catalog is forwarded only
+ * for providers configured on THIS instance: activation "enabled", a non-empty
+ * provider settings.apiKey, an active /api/credential, a config providers key,
+ * an agent-configured model provider, or the server default model's provider
+ * (only provider ids are retained in memory; secret values are never read out,
+ * logged, or forwarded). The server default model (/api/config info.model) is
+ * pinned first because the Studio combobox defaults to the first entry. When
+ * no configured provider is discoverable but a default model is, only the
+ * default model's provider is offered; when neither is discoverable the full
+ * catalog is returned (older-server degradation). Discovery is cached
+ * in-memory for 60s (single-flight). resolveModelRef applies the same set: an
+ * unconfigured provider resolves to null, so chat.send silently uses the server
+ * default while sessions.patch keeps the CR-10 not_found for an explicitly
+ * requested unresolvable model.
  *
  * Auth: when the server has a password configured (OPENCODE_SERVER_PASSWORD
  * or OPENCODE_PASSWORD env), every /api route requires HTTP Basic auth with
@@ -224,6 +257,9 @@ const officeToOc = new Map();
 const ocToOffice = new Map();
 let agentCache = [];
 let modelCache = [];
+/** Configured-provider discovery cache (60s TTL): {providers:Set, defaultModel:{providerID,id}|null, fetchedAt}. */
+let configuredCache = null;
+let configuredInFlight = null;
 const sessionSettings = new Map();
 const activeRuns = new Map();
 /** sessionKey -> tail promise serializing chat sends for that session (CR-02). */
@@ -234,17 +270,19 @@ let registryLoaded = false;
 let serverChild = null;
 let serverSpawnPromise = null;
 
-function _resetStateForTests() {
+function _resetStateForTests(options = {}) {
   officeToOc.clear();
   ocToOffice.clear();
   agentCache = [];
   modelCache = [];
-  sessionSettings.clear();
+  if (!options.keepSessionSettings) sessionSettings.clear();
   activeRuns.clear();
   sessionsRegistry.clear();
   sessionSendChains.clear();
   warnedNonJsonSessionsFile = false;
   registryLoaded = false;
+  configuredCache = null;
+  configuredInFlight = null;
 }
 
 function randomId() {
@@ -784,11 +822,142 @@ async function fetchOpenCodeAgents(options = {}) {
   return agentCache;
 }
 
+const CONFIGURED_PROVIDERS_TTL_MS = 60000;
+
+function parseConfigModelRef(value) {
+  if (!value || typeof value !== "object") return parseModelRefString(value);
+  const providerID = typeof value.providerID === "string" && value.providerID ? value.providerID : "";
+  const id =
+    typeof value.id === "string" && value.id ? value.id : typeof value.model === "string" ? value.model : "";
+  if (!providerID || !id) return null;
+  return { providerID, id };
+}
+
+function configuredProvidersFromConfig(data) {
+  const providers = new Set();
+  let defaultModel = null;
+  const entries = Array.isArray(data) ? data : Array.isArray(data?.data) ? data.data : [];
+  for (const entry of entries) {
+    const info = entry && typeof entry === "object" ? entry.info : null;
+    if (!info || typeof info !== "object") continue;
+    // Entries are listed global-first, project later (probed): a later
+    // document's model wins, mirroring config override order.
+    const model = parseConfigModelRef(info.model);
+    if (model) {
+      defaultModel = model;
+      providers.add(model.providerID);
+    }
+    if (info.providers && typeof info.providers === "object" && !Array.isArray(info.providers)) {
+      for (const providerID of Object.keys(info.providers)) {
+        if (providerID) providers.add(providerID);
+      }
+    }
+    if (info.agents && typeof info.agents === "object" && !Array.isArray(info.agents)) {
+      for (const agent of Object.values(info.agents)) {
+        const ref = agent && typeof agent === "object" ? parseConfigModelRef(agent.model) : null;
+        if (ref) providers.add(ref.providerID);
+      }
+    }
+  }
+  return { providers, defaultModel };
+}
+
+// Best-effort discovery of the providers configured on this OpenCode instance
+// (see the probed routes in the header comment). Never throws: each route is
+// probed independently and a failure just contributes nothing. Only provider
+// ids (and the default model ref) are retained; provider settings and
+// credential values are secrets and are never retained/logged/forwarded.
+async function refreshConfiguredProviders() {
+  const providers = new Set();
+  let defaultModel = null;
+  try {
+    const data = await ocFetch("/api/provider", { timeoutMs: 5000 });
+    const raw = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
+    for (const provider of raw) {
+      if (!provider || typeof provider.id !== "string" || !provider.id) continue;
+      const apiKey =
+        provider.settings && typeof provider.settings === "object" ? provider.settings.apiKey : "";
+      if (provider.activation === "enabled" || (typeof apiKey === "string" && apiKey.length > 0)) {
+        providers.add(provider.id);
+      }
+    }
+  } catch {}
+  try {
+    const data = await ocFetch("/api/credential", { timeoutMs: 5000 });
+    const raw = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
+    for (const credential of raw) {
+      // Only integrationID + active are read; credential values are secrets.
+      if (
+        credential &&
+        credential.active === true &&
+        typeof credential.integrationID === "string" &&
+        credential.integrationID
+      ) {
+        providers.add(credential.integrationID);
+      }
+    }
+  } catch {}
+  try {
+    const data = await ocFetch("/api/config", { timeoutMs: 5000 });
+    const fromConfig = configuredProvidersFromConfig(data);
+    for (const providerID of fromConfig.providers) providers.add(providerID);
+    defaultModel = fromConfig.defaultModel;
+  } catch {}
+  return { providers, defaultModel };
+}
+
+async function getConfiguredProviders() {
+  if (configuredCache && Date.now() - configuredCache.fetchedAt < CONFIGURED_PROVIDERS_TTL_MS) {
+    return configuredCache;
+  }
+  if (!configuredInFlight) {
+    configuredInFlight = refreshConfiguredProviders()
+      .then((fresh) => {
+        configuredCache = {
+          providers: fresh.providers,
+          defaultModel: fresh.defaultModel,
+          fetchedAt: Date.now(),
+        };
+        return configuredCache;
+      })
+      .finally(() => {
+        configuredInFlight = null;
+      });
+  }
+  return configuredInFlight;
+}
+
+function hasConfiguredDiscovery(discovery) {
+  return Boolean(
+    discovery &&
+      ((discovery.providers && discovery.providers.size > 0) || discovery.defaultModel?.providerID)
+  );
+}
+
+function isProviderConfigured(discovery, providerID) {
+  if (!discovery || !providerID) return false;
+  if (discovery.providers && discovery.providers.size > 0) return discovery.providers.has(providerID);
+  return discovery.defaultModel?.providerID === providerID;
+}
+
+function filterModelsToConfigured(models, discovery) {
+  if (!Array.isArray(models) || !hasConfiguredDiscovery(discovery)) return models;
+  const filtered = models.filter((m) => isProviderConfigured(discovery, m.provider));
+  const defRef = discovery.defaultModel;
+  if (defRef) {
+    const def = models.find((m) => m.provider === defRef.providerID && m.id === defRef.id);
+    // Include the default model itself and pin it first: the Studio combobox
+    // defaults to the first models.list entry.
+    if (def) return [def, ...filtered.filter((m) => m !== def)];
+  }
+  return filtered;
+}
+
 async function fetchOpenCodeModels() {
   await ensureOpenCodeServer();
   const data = await ocFetch("/api/model");
   const raw = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
-  modelCache = raw
+  const catalog = raw
     .filter((m) => m && typeof m === "object")
     .map((m) => ({
       id: typeof m.modelID === "string" && m.modelID ? m.modelID : typeof m.id === "string" ? m.id : "",
@@ -796,6 +965,8 @@ async function fetchOpenCodeModels() {
       provider: typeof m.providerID === "string" ? m.providerID : "",
     }))
     .filter((m) => m.id);
+  const discovery = await getConfiguredProviders().catch(() => null);
+  modelCache = filterModelsToConfigured(catalog, discovery);
   return modelCache;
 }
 
@@ -807,16 +978,57 @@ function parseModelRefString(model) {
   return { id: trimmed };
 }
 
+function readFirmModelSetting() {
+  const envModel = (process.env.OPENCODE_FIRM_MODEL || "").trim();
+  if (envModel) return envModel;
+  try {
+    const settingsPath = process.env.OPENCODE_ADAPTER_SETTINGS_FILE || path.join(os.homedir(), ".hermes", "hermes3d", "settings.json");
+    const raw = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+    const v = raw?.gateway?.firmModel;
+    return typeof v === "string" && v.trim() ? v.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 async function resolveModelRef(model) {
   const parsed = parseModelRefString(model);
   if (!parsed) return null;
-  if (parsed.providerID) return parsed;
+  if (parsed.providerID) {
+    // Defense in depth (2026-12-12): a UI-selected model whose provider is
+    // not configured on this instance (e.g. an unconfigured-provider catalog
+    // entry the Studio combobox defaulted to) resolves to null instead of a
+    // fabricated ref. chat.send then proceeds with the server default model
+    // silently; sessions.patch surfaces the CR-10 not_found. When no
+    // configured provider is discoverable (older server / discovery down)
+    // the parsed ref is kept, preserving the previous behavior.
+    const discovery = await getConfiguredProviders().catch(() => null);
+    if (hasConfiguredDiscovery(discovery) && !isProviderConfigured(discovery, parsed.providerID)) {
+      return null;
+    }
+    return parsed;
+  }
   try {
     const models = await fetchOpenCodeModels();
     const hit = models.find((m) => m.id === parsed.id);
     if (hit) return { providerID: hit.provider, id: hit.id };
   } catch {}
   return null;
+}
+
+async function resolveFirmModelRef(firmModel) {
+  const parsed = parseModelRefString(firmModel);
+  if (!parsed) return null;
+  try {
+    const models = await fetchOpenCodeModels();
+    const hit = models.find((m) => {
+      if (!m) return false;
+      if (parsed.providerID) return m.provider === parsed.providerID && m.id === parsed.id;
+      return m.id === parsed.id;
+    });
+    if (hit) return { providerID: hit.provider || parsed.providerID, id: hit.id || parsed.id };
+  } catch {}
+  return resolveModelRef(firmModel);
 }
 
 function defaultOfficeAgentId() {
@@ -870,7 +1082,12 @@ async function fetchOpenCodeMessages(opencodeSessionId) {
 async function ensureOpenCodeSession({ sessionKey, officeAgentId, opencodeAgentId, modelRef }) {
   loadRegistryFromDisk();
   const existing = sessionsRegistry.get(sessionKey);
-  if (existing?.opencodeSessionId) return existing.opencodeSessionId;
+  if (existing?.opencodeSessionId) {
+    if (modelRef) {
+      try { await ocFetch(`/api/session/${encodeURIComponent(existing.opencodeSessionId)}/model`, { method: "POST", body: { model: modelRef } }); } catch {}
+    }
+    return existing.opencodeSessionId;
+  }
   const body = { agent: opencodeAgentId };
   if (modelRef) body.model = modelRef;
   const created = await ocFetch("/api/session", { method: "POST", body });
@@ -988,6 +1205,8 @@ async function handleMethod(method, params, id, sendEvent) {
           return resErr(id, "not_found", "Model could not be resolved to a provider: (empty)");
         }
         modelRef = await resolveModelRef(p.model);
+        // CR-10 extended (2026-12-12): a model on a provider that is not
+        // configured on this instance also resolves to null and lands here.
         if (!modelRef || !modelRef.providerID) {
           return resErr(id, "not_found", `Model could not be resolved to a provider: ${String(p.model).slice(0, 120)}`);
         }
@@ -1135,13 +1354,19 @@ async function handleMethod(method, params, id, sendEvent) {
           let modelRef = null;
           if (settings.model) {
             modelRef = await resolveModelRef(settings.model);
-            // Unresolvable UI-selected model: proceed with the OpenCode
-            // server default (modelRef stays null, so no session-create
-            // model is claimed/applied) instead of fabricating a ref.
+            // Unresolvable UI-selected model, or one on a provider that is
+            // not configured on this instance: proceed silently with the
+            // OpenCode server default (modelRef stays null, so no
+            // session-create model is claimed/applied) instead of
+            // fabricating a ref or surfacing that provider's connect error.
           }
           if (aborted) {
             emitChat("aborted", {});
             return;
+          }
+                    if (!modelRef) {
+            const firmModel = readFirmModelSetting();
+            if (firmModel) modelRef = await resolveFirmModelRef(firmModel);
           }
           let opencodeSessionId = await ensureOpenCodeSession({
             sessionKey,
@@ -1600,5 +1825,8 @@ module.exports = {
     resolveOpenCodeBinary,
     buildSpawnCommand,
     shouldSendBasicAuth,
+    getConfiguredProviders,
+    resolveModelRef,
+    filterModelsToConfigured,
   },
 };

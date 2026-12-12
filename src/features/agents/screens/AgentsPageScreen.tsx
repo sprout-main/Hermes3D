@@ -275,6 +275,7 @@ const AgentsPageScreen = () => {
     useState<DepartmentId | null>(null);
   const [spawnFormLeadId, setSpawnFormLeadId] = useState<string | null>(null);
   const [spawnFormTitle, setSpawnFormTitle] = useState("");
+  const [spawnFormModel, setSpawnFormModel] = useState("");
   const [spawnFormRoleClass, setSpawnFormRoleClass] =
     useState<OfficeHierarchyRole>("member");
   const [spawnFormCharacteristics, setSpawnFormCharacteristics] = useState("");
@@ -1018,6 +1019,7 @@ const AgentsPageScreen = () => {
       setSpawnFormDepartmentId(departmentId);
       setSpawnFormLeadId(leadId);
       setSpawnFormTitle(packet.title);
+      setSpawnFormModel("");
       setSpawnFormRoleClass(packet.roleClass);
       setSpawnFormCharacteristics(packet.characteristics);
       setSpawnFormCanSpawnLead(
@@ -1040,6 +1042,7 @@ const AgentsPageScreen = () => {
     setSpawnFormDepartmentId(null);
     setSpawnFormLeadId(null);
     setSpawnFormTitle("");
+    setSpawnFormModel("");
     setSpawnFormRoleClass("member");
     setSpawnFormCharacteristics("");
     setSpawnFormCanSpawnLead(false);
@@ -1070,6 +1073,7 @@ const AgentsPageScreen = () => {
         roleClass: spawnFormRoleClass,
         title: spawnFormTitle,
         characteristics: spawnFormCharacteristics,
+        model: spawnFormModel || undefined,
       }
     );
     if (!packet) {
@@ -1146,6 +1150,7 @@ const AgentsPageScreen = () => {
                 roleClass: packet.roleClass,
                 title: packet.title,
                 characteristics: packet.characteristics,
+                model: packet.model,
               }
             )
           : null;
@@ -1154,6 +1159,7 @@ const AgentsPageScreen = () => {
             rebuiltPacket.roleClass === packet.roleClass &&
             rebuiltPacket.title === packet.title &&
             rebuiltPacket.characteristics === packet.characteristics &&
+            rebuiltPacket.model === packet.model &&
             rebuiltPacket.profile.role === packet.profile.role &&
             rebuiltPacket.profile.teamId === packet.profile.teamId &&
             rebuiltPacket.profile.departmentId === packet.profile.departmentId &&
@@ -1208,6 +1214,7 @@ const AgentsPageScreen = () => {
                     reportsToAgentId: packet.profile.reportsToAgentId,
                     teamId: packet.profile.teamId,
                     departmentId: packet.profile.departmentId,
+                    ...(packet.model ? { model: packet.model } : {}),
                   }),
                 },
               });
@@ -2174,6 +2181,23 @@ const AgentsPageScreen = () => {
                         </select>
                       </label>
                       <label className="flex flex-col gap-1">
+                        Model
+                        <select
+                          data-testid="agents-spawn-model-select"
+                          aria-label="Spawn model"
+                          value={spawnFormModel}
+                          onChange={(event) => setSpawnFormModel(event.target.value)}
+                          className="ui-input px-2 py-1"
+                        >
+                          <option value="">Firm model / server default</option>
+                          {gatewayModels.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.name || m.id}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-1">
                         Characteristics
                         <textarea
                           data-testid="agents-spawn-characteristics-input"
@@ -2333,6 +2357,7 @@ const AgentsPageScreen = () => {
           <p>Role: {pendingSpawnOrder.roleClass}</p>
           <p>Title: {pendingSpawnOrder.title}</p>
           <p>Characteristics: {pendingSpawnOrder.characteristics}</p>
+          <p>Model: {pendingSpawnOrder.model || "Firm model / server default"}</p>
           <p>Task: {pendingSpawnOrder.taskSummary}</p>
           <ul className="mt-2 list-disc pl-4">
             {pendingSpawnOrder.guidelines.map((rule) => (

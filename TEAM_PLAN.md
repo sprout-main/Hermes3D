@@ -146,3 +146,7 @@ Ask the main thread e.g.: "Have verification/code-reviewer review the agents dep
 
 - OpenCode runtime mode for Hermes3D: `server/opencode-adapter.js` translates the gateway WS protocol to a local `opencode serve` (autostart, loopback-only), 15 firm agents mapped with display names (Avery (COO) default), sync-then-emit chat with stale-reply guard, atomic session registry.
 - First-class Studio backend mode `opencode`: settings/gateway hello/chat routing treat it as WebSocket gateway (not custom HTTP), OpenCode backend button in connect screens, firm auto-profiles for sanitized dept-role ids (Departments panel + seating resolve leads), COO candidate includes `build`.
+
+## Sprint 8.5 (completed 2026-12-12)
+
+- Firm model policy: `gateway.firmModel` Studio setting enforced by the OpenCode adapter for every new session (explicit configured model wins, unconfigured firm model safely ignored); spawn packets carry lead-chosen model (form select from configured models, submit-time recheck, profile application, banner + chat delivery); hierarchy profiles carry optional per-agent model override, editor shows inherited firm model and preserves explicit overrides.

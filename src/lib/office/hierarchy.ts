@@ -23,6 +23,7 @@ export interface AgentHierarchyProfile {
   reportsToAgentId?: string | null;
   teamId?: string | null;
   departmentId?: string | null;
+  model?: string;
   canDelegate: boolean;
   canReview: boolean;
   canApprove: boolean;
@@ -146,6 +147,7 @@ export function profileForRole(
     reportsToAgentId: coerceNullableString(overrides?.reportsToAgentId),
     teamId: coerceNullableString(overrides?.teamId),
     departmentId: coerceNullableString(overrides?.departmentId),
+    ...(coerceNullableString(overrides?.model) && !isOverCap(coerceNullableString(overrides?.model)) ? { model: coerceNullableString(overrides?.model) as string } : {}),
     // Flags are always derived from role, never taken from overrides.
     ...hierarchyFlagsForRole(normalizedRole),
   };
@@ -183,6 +185,7 @@ const normalizeProfile = (
   const reportsToAgentId = coerceNullableString(value.reportsToAgentId);
   const teamId = coerceNullableString(value.teamId);
   const departmentId = coerceNullableString(value.departmentId);
+  const model = coerceNullableString(value.model);
   return {
     agentId,
     role,
@@ -192,6 +195,7 @@ const normalizeProfile = (
         : reportsToAgentId,
     teamId: isOverCap(teamId) ? null : teamId,
     departmentId: isOverCap(departmentId) ? null : departmentId,
+    ...(model && !isOverCap(model) ? { model } : {}),
     // Flags are recomputed from role; stored input flags are not trusted.
     ...hierarchyFlagsForRole(role),
   };

@@ -33,6 +33,7 @@ export type StudioGatewaySettings = {
   adapterType: StudioGatewayAdapterType;
   profiles?: Partial<Record<StudioGatewayAdapterType, StudioGatewayProfile>>;
   lastKnownGood?: StudioGatewayConnectionState;
+  firmModel?: string | null;
 };
 
 export type StudioGatewayAdapterType =
@@ -70,6 +71,7 @@ export type StudioGatewaySettingsPublic = {
   adapterType: StudioGatewayAdapterType;
   profiles?: Partial<Record<StudioGatewayAdapterType, StudioGatewayProfilePublic>>;
   lastKnownGood?: StudioGatewayConnectionStatePublic;
+  firmModel?: string | null;
 };
 
 export type StudioGatewayProfilePublic = {
@@ -89,6 +91,7 @@ export type StudioGatewaySettingsPatch = {
   adapterType?: StudioGatewayAdapterType | null;
   profiles?: Partial<Record<StudioGatewayAdapterType, StudioGatewayProfilePatch | null>> | null;
   lastKnownGood?: StudioGatewayConnectionStatePatch | null;
+  firmModel?: string | null;
 };
 
 export type StudioGatewayProfilePatch = {
@@ -804,6 +807,11 @@ const normalizeFocusedPreference = (
   };
 };
 
+const normalizeFirmModel = (value: unknown): string | null => {
+  const v = coerceString(value).trim();
+  return v && v.length <= 256 ? v : null;
+};
+
 const normalizeGatewaySettings = (value: unknown): StudioGatewaySettings | null => {
   if (!isRecord(value)) return null;
   const url = normalizeGatewayUrl(value.url);
@@ -812,12 +820,14 @@ const normalizeGatewaySettings = (value: unknown): StudioGatewaySettings | null 
   const adapterType = normalizeGatewayAdapterType(value.adapterType);
   const profiles = normalizeGatewayProfiles(value.profiles);
   const lastKnownGood = normalizeGatewayConnectionState(value.lastKnownGood);
+  const firmModel = normalizeFirmModel(value.firmModel);
   return {
     url,
     token,
     adapterType,
     ...(profiles ? { profiles } : {}),
     ...(lastKnownGood ? { lastKnownGood } : {}),
+    ...(firmModel ? { firmModel } : {}),
   };
 };
 
@@ -873,12 +883,14 @@ const mergeGatewaySettings = (
     current?.lastKnownGood ?? null,
     patch.lastKnownGood
   );
+  const nextFirmModel = patch.firmModel === undefined ? current?.firmModel ?? null : normalizeFirmModel(patch.firmModel);
   return {
     url: nextUrl,
     token: nextToken,
     adapterType: nextAdapterType,
     ...(nextProfiles ? { profiles: nextProfiles } : {}),
     ...(nextLastKnownGood ? { lastKnownGood: nextLastKnownGood } : {}),
+    ...(nextFirmModel ? { firmModel: nextFirmModel } : {}),
   };
 };
 
@@ -1292,6 +1304,7 @@ export const sanitizeStudioGatewaySettings = (
     url: value.url,
     tokenConfigured: value.token.length > 0,
     adapterType: value.adapterType,
+    ...(value.firmModel ? { firmModel: value.firmModel } : {}),
     profiles: value.profiles
       ? Object.fromEntries(
           Object.entries(value.profiles).map(([adapterType, profile]) => [
