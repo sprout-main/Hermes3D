@@ -1,13 +1,19 @@
 import {
+  departmentRoleClassForRole,
   guidelinesForRole,
   isDepartmentId,
+  OFFICE_DEPARTMENT_BY_ID,
   type DepartmentId,
 } from "./departments";
-import { resolveDepartmentLeadId, type OfficeHierarchyState } from "./hierarchy";
+import {
+  resolveDepartmentLeadId,
+  type OfficeHierarchyRole,
+  type OfficeHierarchyState,
+} from "./hierarchy";
 
-/** Profile draft for a spawned member (team id === department id). */
+/** Profile draft for a spawned agent (team id === department id). */
 export interface SpawnProfileDraft {
-  role: "member";
+  role: OfficeHierarchyRole;
   teamId: DepartmentId;
   departmentId: DepartmentId;
   reportsToAgentId: string;
@@ -16,24 +22,56 @@ export interface SpawnProfileDraft {
 export interface SpawnOrder {
   departmentId: DepartmentId;
   fromLeadId: string;
-  roleNeeded: "member";
+  roleNeeded: OfficeHierarchyRole;
+  roleClass: OfficeHierarchyRole;
+  title: string;
+  characteristics: string;
   taskSummary: string;
-  /** Numbered member guidelines for the receiving department. */
+  /** Numbered guidelines for the receiving department and role class. */
   guidelines: string[];
   profile: SpawnProfileDraft;
 }
+
+export interface BuildSpawnOrderOptions {
+  roleClass?: OfficeHierarchyRole;
+  title?: string;
+  characteristics?: string;
+}
+
+const SPAWN_ROLE_CLASSES: readonly OfficeHierarchyRole[] = [
+  "owner",
+  "executive",
+  "manager",
+  "lead",
+  "member",
+  "contractor",
+  "intern",
+];
+
+const normalizeRoleClass = (value: unknown): OfficeHierarchyRole =>
+  typeof value === "string" &&
+  (SPAWN_ROLE_CLASSES as readonly string[]).includes(value.trim())
+    ? (value.trim() as OfficeHierarchyRole)
+    : "member";
+
+const trimmedOrEmpty = (value: unknown): string =>
+  typeof value === "string" ? value.trim() : "";
 
 /**
  * A lead may spawn only when canDelegate is true and they are either an
  * owner/executive (any department) or the RESOLVED department lead
  * (resolveDepartmentLeadId: team leadAgentId, else smallest manager in the
  * department, else smallest lead). A manager/lead-role agent who is not the
- * resolved lead cannot spawn.
+ * resolved lead cannot spawn. Spawning a lead-class role (roleClass "lead",
+ * plus manager/owner/executive class aliases) is allowed ONLY when the
+ * spawner profile role is owner/executive; member/contractor/intern
+ * roleClasses follow the existing resolved-lead or owner/executive rules.
  */
 export function canLeadSpawn(
   state: OfficeHierarchyState,
   leadAgentId: string,
   departmentId: DepartmentId,
+  roleClass: OfficeHierarchyRole = "member",
 ): boolean {
   const leadId = typeof leadAgentId === "string" ? leadAgentId.trim() : "";
   if (!leadId || !isDepartmentId(departmentId) || !state?.byAgentId) return false;
@@ -41,6 +79,9 @@ export function canLeadSpawn(
   if (!profile) return false;
   if (profile.canDelegate !== true) return false;
   if (profile.role === "owner" || profile.role === "executive") return true;
+  if (departmentRoleClassForRole(normalizeRoleClass(roleClass)) === "lead") {
+    return false;
+  }
   if (profile.role !== "manager" && profile.role !== "lead") return false;
   return resolveDepartmentLeadId(state, departmentId) === leadId;
 }
@@ -51,19 +92,39 @@ export function buildSpawnOrder(
   leadAgentId: string,
   departmentId: DepartmentId,
   taskSummary: string,
+  opts?: BuildSpawnOrderOptions,
 ): SpawnOrder | null {
   const leadId = typeof leadAgentId === "string" ? leadAgentId.trim() : "";
   const task = typeof taskSummary === "string" ? taskSummary.trim() : "";
   if (!task) return null;
-  if (!canLeadSpawn(state, leadId, departmentId)) return null;
+  const roleClass = normalizeRoleClass(opts?.roleClass);
+  if (!canLeadSpawn(state, leadId, departmentId, roleClass)) return null;
+  const departmentName = OFFICE_DEPARTMENT_BY_ID[departmentId].name;
+  const defaultTitleByRoleClass: Record<string, string> = {
+    lead: `${departmentName} Lead`,
+    contractor: `${departmentName} Contractor`,
+    intern: `${departmentName} Intern`,
+    member: `${departmentName} Member`,
+  };
+  const defaultTitle =
+    defaultTitleByRoleClass[departmentRoleClassForRole(roleClass)] ??
+    `${departmentName} Member`;
+  const title = trimmedOrEmpty(opts?.title) || defaultTitle;
+  const characteristics = trimmedOrEmpty(opts?.characteristics) || task;
   return {
     departmentId,
     fromLeadId: leadId,
-    roleNeeded: "member",
+    roleNeeded: roleClass,
+    roleClass,
+    title,
+    characteristics,
     taskSummary: task,
-    guidelines: guidelinesForRole(departmentId, "member"),
+    guidelines: guidelinesForRole(
+      departmentId,
+      departmentRoleClassForRole(roleClass),
+    ),
     profile: {
-      role: "member",
+      role: roleClass,
       teamId: departmentId,
       departmentId,
       reportsToAgentId: leadId,

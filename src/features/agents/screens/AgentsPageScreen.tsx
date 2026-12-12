@@ -48,6 +48,7 @@ import { resolveOfficeHierarchy } from "@/lib/studio/settings";
 import {
   normalizeOfficeHierarchyState,
   profileForRole,
+  type OfficeHierarchyRole,
   type OfficeHierarchyState,
 } from "@/lib/office/hierarchy";
 import {
@@ -270,6 +271,15 @@ const AgentsPageScreen = () => {
   const [createAgentBusy, setCreateAgentBusy] = useState(false);
   const [createAgentModalOpen, setCreateAgentModalOpen] = useState(false);
   const [pendingSpawnOrder, setPendingSpawnOrder] = useState<SpawnOrder | null>(null);
+  const [spawnFormDepartmentId, setSpawnFormDepartmentId] =
+    useState<DepartmentId | null>(null);
+  const [spawnFormLeadId, setSpawnFormLeadId] = useState<string | null>(null);
+  const [spawnFormTitle, setSpawnFormTitle] = useState("");
+  const [spawnFormRoleClass, setSpawnFormRoleClass] =
+    useState<OfficeHierarchyRole>("member");
+  const [spawnFormCharacteristics, setSpawnFormCharacteristics] = useState("");
+  const [spawnFormCanSpawnLead, setSpawnFormCanSpawnLead] = useState(false);
+  const [spawnFormError, setSpawnFormError] = useState<string | null>(null);
   const [createAgentModalError, setCreateAgentModalError] = useState<string | null>(null);
   const [mobilePane, setMobilePane] = useState<MobilePane>("chat");
   const [inspectSidebar, setInspectSidebar] = useState<InspectSidebarState>(null);
@@ -287,6 +297,10 @@ const AgentsPageScreen = () => {
   const pendingExecApprovalsByAgentIdRef = useRef(pendingExecApprovalsByAgentId);
   const unscopedPendingExecApprovalsRef = useRef(unscopedPendingExecApprovals);
   const specialUpdateRef = useRef<Map<string, string>>(new Map());
+  // Bounded spawn-delivery retry queue: latest pending delivery per agent.
+  const pendingSpawnDeliveriesRef = useRef<
+    Map<string, { agentId: string; text: string }>
+  >(new Map());
   const seenCronEventIdsRef = useRef<Set<string>>(new Set());
   const preferredSelectedAgentIdRef = useRef<string | null>(null);
   const runtimeEventHandlerRef = useRef<ReturnType<typeof createGatewayRuntimeEventHandler> | null>(
@@ -968,6 +982,8 @@ const AgentsPageScreen = () => {
     if (restartingMutationBlock) return;
     if (spawnDisabledByHierarchy) return;
     setPendingSpawnOrder(null);
+    setSpawnFormDepartmentId(null);
+    setSpawnFormLeadId(null);
     setCreateAgentModalError(null);
     setCreateAgentModalOpen(true);
   }, [createAgentBlock, createAgentBusy, restartingMutationBlock, spawnDisabledByHierarchy]);
@@ -998,9 +1014,16 @@ const AgentsPageScreen = () => {
         `Spawned ${department?.name ?? departmentId} member via spawn-by-order`
       );
       if (!packet) return;
-      setPendingSpawnOrder(packet);
-      setCreateAgentModalError(null);
-      setCreateAgentModalOpen(true);
+      const spawnerProfile = stateWithDemoProfiles.byAgentId[leadId];
+      setSpawnFormDepartmentId(departmentId);
+      setSpawnFormLeadId(leadId);
+      setSpawnFormTitle(packet.title);
+      setSpawnFormRoleClass(packet.roleClass);
+      setSpawnFormCharacteristics(packet.characteristics);
+      setSpawnFormCanSpawnLead(
+        spawnerProfile?.role === "owner" || spawnerProfile?.role === "executive"
+      );
+      setSpawnFormError(null);
     },
     [
       agents,
@@ -1012,6 +1035,69 @@ const AgentsPageScreen = () => {
       spawnDisabledByHierarchy,
     ]
   );
+
+  const handleCancelSpawnPacketForm = useCallback(() => {
+    setSpawnFormDepartmentId(null);
+    setSpawnFormLeadId(null);
+    setSpawnFormTitle("");
+    setSpawnFormRoleClass("member");
+    setSpawnFormCharacteristics("");
+    setSpawnFormCanSpawnLead(false);
+    setSpawnFormError(null);
+  }, []);
+
+  const handleConfirmSpawnPacketForm = useCallback(() => {
+    if (createAgentBusy) return;
+    if (createAgentBlock) return;
+    if (restartingMutationBlock) return;
+    if (spawnDisabledByHierarchy) return;
+    if (!hierarchyLoaded || !hierarchyState) return;
+    if (!spawnFormDepartmentId || !spawnFormLeadId) return;
+    const liveAgentIds = agents.map((entry) => entry.agentId);
+    const stateWithDemoProfiles = withDemoDepartmentLeadProfiles(
+      hierarchyState,
+      liveAgentIds
+    );
+    const department = OFFICE_DEPARTMENTS.find(
+      (entry) => entry.id === spawnFormDepartmentId
+    );
+    const packet = buildSpawnOrder(
+      stateWithDemoProfiles,
+      spawnFormLeadId,
+      spawnFormDepartmentId,
+      `Spawned ${department?.name ?? spawnFormDepartmentId} member via spawn-by-order`,
+      {
+        roleClass: spawnFormRoleClass,
+        title: spawnFormTitle,
+        characteristics: spawnFormCharacteristics,
+      }
+    );
+    if (!packet) {
+      setSpawnFormError(
+        "Spawn order is no longer valid for this department lead."
+      );
+      return;
+    }
+    setSpawnFormError(null);
+    setPendingSpawnOrder(packet);
+    handleCancelSpawnPacketForm();
+    setCreateAgentModalError(null);
+    setCreateAgentModalOpen(true);
+  }, [
+    agents,
+    createAgentBusy,
+    createAgentBlock,
+    handleCancelSpawnPacketForm,
+    hierarchyLoaded,
+    hierarchyState,
+    restartingMutationBlock,
+    spawnDisabledByHierarchy,
+    spawnFormCharacteristics,
+    spawnFormDepartmentId,
+    spawnFormLeadId,
+    spawnFormRoleClass,
+    spawnFormTitle,
+  ]);
 
   const persistAvatarProfile = useCallback(
     (agentId: string, profile: AgentAvatarProfile) => {
@@ -1039,6 +1125,60 @@ const AgentsPageScreen = () => {
         return;
       }
       let spawnPacketForDelivery: SpawnOrder | null = null;
+      // S7-02: recheck the pending spawn packet before any gateway create
+      // call; on failure clear it, surface the error, and abort entirely.
+      let validatedSpawnPacket: SpawnOrder | null = null;
+      if (pendingSpawnOrder) {
+        const packet = pendingSpawnOrder;
+        const currentStateWithDemo = hierarchyState
+          ? withDemoDepartmentLeadProfiles(
+              hierarchyState,
+              agents.map((entry) => entry.agentId)
+            )
+          : { byAgentId: {}, teams: [] };
+        const rebuiltPacket = hierarchyState
+          ? buildSpawnOrder(
+              currentStateWithDemo,
+              packet.fromLeadId,
+              packet.departmentId,
+              packet.taskSummary,
+              {
+                roleClass: packet.roleClass,
+                title: packet.title,
+                characteristics: packet.characteristics,
+              }
+            )
+          : null;
+        const profileMatches = Boolean(
+          rebuiltPacket &&
+            rebuiltPacket.roleClass === packet.roleClass &&
+            rebuiltPacket.title === packet.title &&
+            rebuiltPacket.characteristics === packet.characteristics &&
+            rebuiltPacket.profile.role === packet.profile.role &&
+            rebuiltPacket.profile.teamId === packet.profile.teamId &&
+            rebuiltPacket.profile.departmentId === packet.profile.departmentId &&
+            rebuiltPacket.profile.reportsToAgentId ===
+              packet.profile.reportsToAgentId
+        );
+        if (
+          !hierarchyState ||
+          !canLeadSpawn(
+            currentStateWithDemo,
+            packet.fromLeadId,
+            packet.departmentId,
+            packet.roleClass
+          ) ||
+          !profileMatches
+        ) {
+          setPendingSpawnOrder(null);
+          const recheckError =
+            "Spawn order is no longer valid for this department lead; hierarchy profile was not applied.";
+          setCreateAgentModalError(recheckError);
+          setError(recheckError);
+          return;
+        }
+        validatedSpawnPacket = packet;
+      }
       await runCreateAgentMutationLifecycle(
         {
           payload,
@@ -1058,55 +1198,32 @@ const AgentsPageScreen = () => {
                 createDefaultAgentAvatarProfile(avatarSeed)
               );
             }
-            if (pendingSpawnOrder && hierarchyState) {
-              const packet = pendingSpawnOrder;
-              const currentStateWithDemo = withDemoDepartmentLeadProfiles(
-                hierarchyState,
-                agents.map((entry) => entry.agentId)
-              );
-              const rebuiltPacket = buildSpawnOrder(
-                currentStateWithDemo,
-                packet.fromLeadId,
-                packet.departmentId,
-                packet.taskSummary
-              );
-              const profileMatches = Boolean(
-                rebuiltPacket &&
-                  rebuiltPacket.profile.role === packet.profile.role &&
-                  rebuiltPacket.profile.teamId === packet.profile.teamId &&
-                  rebuiltPacket.profile.departmentId === packet.profile.departmentId &&
-                  rebuiltPacket.profile.reportsToAgentId ===
-                    packet.profile.reportsToAgentId
-              );
-              if (
-                !canLeadSpawn(
-                  currentStateWithDemo,
-                  packet.fromLeadId,
-                  packet.departmentId
-                ) ||
-                !profileMatches
-              ) {
-                setPendingSpawnOrder(null);
-                const recheckError =
-                  "Spawn order is no longer valid for this department lead; hierarchy profile was not applied.";
-                setCreateAgentModalError(recheckError);
-                setError(recheckError);
-              } else {
-                const nextHierarchy = normalizeOfficeHierarchyState({
-                  ...hierarchyState,
-                  byAgentId: {
-                    ...hierarchyState.byAgentId,
-                    [created.id]: profileForRole(created.id, packet.profile.role, {
-                      reportsToAgentId: packet.profile.reportsToAgentId,
-                      teamId: packet.profile.teamId,
-                      departmentId: packet.profile.departmentId,
-                    }),
-                  },
+            if (validatedSpawnPacket && hierarchyState) {
+              const packet = validatedSpawnPacket;
+              const nextHierarchy = normalizeOfficeHierarchyState({
+                ...hierarchyState,
+                byAgentId: {
+                  ...hierarchyState.byAgentId,
+                  [created.id]: profileForRole(created.id, packet.roleClass, {
+                    reportsToAgentId: packet.profile.reportsToAgentId,
+                    teamId: packet.profile.teamId,
+                    departmentId: packet.profile.departmentId,
+                  }),
+                },
+              });
+              settingsCoordinator.schedulePatch({ hierarchy: nextHierarchy }, 0);
+              setHierarchyState(nextHierarchy);
+              setPendingSpawnOrder(null);
+              spawnPacketForDelivery = packet;
+              try {
+                await client.call("agents.update", {
+                  agentId: created.id,
+                  role: packet.title,
                 });
-                settingsCoordinator.schedulePatch({ hierarchy: nextHierarchy }, 0);
-                setHierarchyState(nextHierarchy);
-                setPendingSpawnOrder(null);
-                spawnPacketForDelivery = packet;
+              } catch {
+                setError(
+                  "Agent created, but its spawn-order title could not be applied."
+                );
               }
             }
             flushPendingDraft(focusedAgent?.agentId ?? null);
@@ -1173,28 +1290,37 @@ const AgentsPageScreen = () => {
             });
             if (spawnPacketForDelivery) {
               const packet = spawnPacketForDelivery;
-              try {
-                const createdAgent =
-                  stateRef.current.agents.find(
-                    (entry) => entry.agentId === completion.agentId
-                  ) ?? null;
-                if (!createdAgent) {
-                  throw new Error("Created agent not loaded yet.");
+              const deliveryMessage = [
+                `Spawn order from ${packet.fromLeadId} (${packet.departmentId}): ${packet.taskSummary}`,
+                `Role: ${packet.roleClass}`,
+                `Title: ${packet.title}`,
+                `Characteristics: ${packet.characteristics}`,
+                "Guidelines:",
+                ...packet.guidelines,
+              ].join("\n");
+              const createdAgent =
+                stateRef.current.agents.find(
+                  (entry) => entry.agentId === completion.agentId
+                ) ?? null;
+              if (!createdAgent) {
+                // S7-04: agent not loaded yet; queue the delivery and flush
+                // it once the agents list gains this id (latest per agent).
+                pendingSpawnDeliveriesRef.current.set(completion.agentId, {
+                  agentId: completion.agentId,
+                  text: deliveryMessage,
+                });
+              } else {
+                try {
+                  await handleChatSend(
+                    createdAgent.agentId,
+                    createdAgent.sessionKey,
+                    deliveryMessage
+                  );
+                } catch {
+                  setError(
+                    "Agent created, but its spawn-order task and guidelines could not be delivered."
+                  );
                 }
-                const deliveryMessage = [
-                  `Spawn order from ${packet.fromLeadId} (${packet.departmentId}): ${packet.taskSummary}`,
-                  "Guidelines:",
-                  ...packet.guidelines,
-                ].join("\n");
-                await handleChatSend(
-                  createdAgent.agentId,
-                  createdAgent.sessionKey,
-                  deliveryMessage
-                );
-              } catch {
-                setError(
-                  "Agent created, but its spawn-order task and guidelines could not be delivered."
-                );
               }
             }
           },
@@ -1230,6 +1356,29 @@ const AgentsPageScreen = () => {
       settingsCoordinator,
     ]
   );
+
+  // S7-04: flush each queued spawn delivery once when the agents list
+  // gains that agent id, then clear it (single retry, latest per agent).
+  useEffect(() => {
+    const pendingDeliveries = pendingSpawnDeliveriesRef.current;
+    if (pendingDeliveries.size === 0) return;
+    for (const pendingDelivery of [...pendingDeliveries.values()]) {
+      const { agentId, text } = pendingDelivery;
+      const createdAgent =
+        agents.find((entry) => entry.agentId === agentId) ?? null;
+      if (!createdAgent) continue;
+      pendingDeliveries.delete(agentId);
+      void (async () => {
+        try {
+          await handleChatSend(createdAgent.agentId, createdAgent.sessionKey, text);
+        } catch {
+          setError(
+            "Agent created, but its spawn-order task and guidelines could not be delivered."
+          );
+        }
+      })();
+    }
+  }, [agents, handleChatSend, setError]);
 
   useEffect(() => {
     if (!createAgentBlock || createAgentBlock.phase === "queued") return;
@@ -1983,6 +2132,88 @@ const AgentsPageScreen = () => {
                       </li>
                     ))}
                   </ul>
+                  {spawnFormDepartmentId ? (
+                    <form
+                      data-testid="agents-spawn-packet-form"
+                      className="flex flex-col gap-2 pt-2 text-[12px]"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        handleConfirmSpawnPacketForm();
+                      }}
+                    >
+                      <label className="flex flex-col gap-1">
+                        Title
+                        <input
+                          type="text"
+                          data-testid="agents-spawn-title-input"
+                          aria-label="Spawn title"
+                          value={spawnFormTitle}
+                          onChange={(event) => setSpawnFormTitle(event.target.value)}
+                          className="ui-input px-2 py-1"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        Role class
+                        <select
+                          data-testid="agents-spawn-role-class-select"
+                          aria-label="Spawn role class"
+                          value={spawnFormRoleClass}
+                          onChange={(event) =>
+                            setSpawnFormRoleClass(
+                              event.target.value as OfficeHierarchyRole
+                            )
+                          }
+                          className="ui-input px-2 py-1"
+                        >
+                          <option value="member">member</option>
+                          <option value="contractor">contractor</option>
+                          <option value="intern">intern</option>
+                          {spawnFormCanSpawnLead ? (
+                            <option value="lead">lead</option>
+                          ) : null}
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        Characteristics
+                        <textarea
+                          data-testid="agents-spawn-characteristics-input"
+                          aria-label="Spawn characteristics"
+                          value={spawnFormCharacteristics}
+                          onChange={(event) =>
+                            setSpawnFormCharacteristics(event.target.value)
+                          }
+                          className="ui-input px-2 py-1"
+                          rows={3}
+                        />
+                      </label>
+                      {spawnFormError ? (
+                        <p
+                          data-testid="agents-spawn-packet-form-error"
+                          role="alert"
+                          className="ui-alert-danger rounded-md px-2 py-1"
+                        >
+                          {spawnFormError}
+                        </p>
+                      ) : null}
+                      <div className="flex gap-2">
+                        <button
+                          type="submit"
+                          data-testid="agents-spawn-packet-confirm"
+                          className="ui-btn-secondary px-2 py-1 text-[11px]"
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="agents-spawn-packet-cancel"
+                          onClick={handleCancelSpawnPacketForm}
+                          className="ui-btn-secondary px-2 py-1 text-[11px]"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
+                  ) : null}
                 </section>
                 <FleetSidebar
                   agents={filteredAgents}
@@ -2099,6 +2330,9 @@ const AgentsPageScreen = () => {
             Department: {pendingSpawnOrder.departmentId}
           </p>
           <p>Lead: {pendingSpawnOrder.fromLeadId}</p>
+          <p>Role: {pendingSpawnOrder.roleClass}</p>
+          <p>Title: {pendingSpawnOrder.title}</p>
+          <p>Characteristics: {pendingSpawnOrder.characteristics}</p>
           <p>Task: {pendingSpawnOrder.taskSummary}</p>
           <ul className="mt-2 list-disc pl-4">
             {pendingSpawnOrder.guidelines.map((rule) => (

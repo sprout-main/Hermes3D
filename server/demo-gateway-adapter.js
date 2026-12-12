@@ -13,7 +13,7 @@ const agents = new Map([
     "demo-orchestrator",
     {
       id: "demo-orchestrator",
-      name: "Avery",
+      name: "Avery (COO)",
       title: "COO (Orchestrator)",
       role: "COO (Orchestrator)",
       workspace: "/demo/orchestrator",
@@ -23,8 +23,9 @@ const agents = new Map([
     "demo-researcher",
     {
       id: "demo-researcher",
-      name: "Mika",
-      role: "Research",
+      name: "Ivy (Researcher)",
+      title: "Researcher",
+      role: "Researcher",
       workspace: "/demo/research",
     },
   ],
@@ -32,7 +33,8 @@ const agents = new Map([
     "demo-builder",
     {
       id: "demo-builder",
-      name: "Rune",
+      name: "Rune (Builder)",
+      title: "Builder",
       role: "Builder",
       workspace: "/demo/builder",
     },
@@ -41,7 +43,7 @@ const agents = new Map([
     "demo-lead-strategy",
     {
       id: "demo-lead-strategy",
-      name: "Strategy Lead",
+      name: "Sana (Strategy Lead)",
       title: "Strategy Lead",
       role: "Strategy Lead",
       description: "Strategy Lead — strategy department (meeting_room) — priorities, roadmap, standups",
@@ -52,10 +54,10 @@ const agents = new Map([
     "demo-lead-architecture",
     {
       id: "demo-lead-architecture",
-      name: "Architecture Lead",
-      title: "Architecture Lead",
-      role: "Architecture Lead",
-      description: "Architecture Lead — architecture department (server_room) — runtime, settings, trust boundary",
+      name: "Mika (Lead Architect)",
+      title: "Lead Architect",
+      role: "Lead Architect",
+      description: "Lead Architect — architecture department (server_room) — runtime, settings, trust boundary",
       workspace: "/demo/architecture-lead",
     },
   ],
@@ -63,7 +65,7 @@ const agents = new Map([
     "demo-lead-agents",
     {
       id: "demo-lead-agents",
-      name: "Agents Lead",
+      name: "Theo (Agents Lead)",
       title: "Agents Lead",
       role: "Agents Lead",
       description: "Agents Lead — agents department (server_room gateway bay) — gateway adapters, skills, delegation",
@@ -74,7 +76,7 @@ const agents = new Map([
     "demo-lead-experience",
     {
       id: "demo-lead-experience",
-      name: "Experience Lead",
+      name: "Lena (Experience Lead)",
       title: "Experience Lead",
       role: "Experience Lead",
       description: "Experience Lead — experience department (jukebox studio) — 3D/2D office experience",
@@ -85,7 +87,7 @@ const agents = new Map([
     "demo-lead-verification",
     {
       id: "demo-lead-verification",
-      name: "Verification Lead",
+      name: "Omar (Verification Lead)",
       title: "Verification Lead",
       role: "Verification Lead",
       description: "Verification Lead — verification department (qa_lab) — QA gate, compliance",
@@ -95,11 +97,11 @@ const agents = new Map([
 ]);
 
 const LEAD_LABELS = {
-  strategy: { place: "meeting_room", charter: "priorities, roadmap, standups" },
-  architecture: { place: "server_room", charter: "runtime, settings, trust boundary" },
-  agents: { place: "server_room gateway bay", charter: "gateway adapters, skills, delegation" },
-  experience: { place: "jukebox studio", charter: "3D/2D office experience" },
-  verification: { place: "qa_lab", charter: "QA gate, compliance" },
+  strategy: { title: "Strategy Lead", place: "meeting_room", charter: "priorities, roadmap, standups" },
+  architecture: { title: "Lead Architect", place: "server_room", charter: "runtime, settings, trust boundary" },
+  agents: { title: "Agents Lead", place: "server_room gateway bay", charter: "gateway adapters, skills, delegation" },
+  experience: { title: "Experience Lead", place: "jukebox studio", charter: "3D/2D office experience" },
+  verification: { title: "Verification Lead", place: "qa_lab", charter: "QA gate, compliance" },
 };
 
 const files = new Map();
@@ -165,7 +167,7 @@ function buildDemoReply(agent, message) {
     : `${agent.name} checking in from the ${agent.role.toLowerCase()} desk.`;
   if (greetingOnly) {
     return isOrchestrator
-      ? `${opening} I can coordinate the room, sketch a plan, or hand work to Research and Builder.`
+      ? `${opening} I can coordinate the room, sketch a plan, or hand work to Researcher and Builder.`
       : `${opening} Give me a concrete task and I will respond in-character with a focused next step.`;
   }
   const focusLine =
@@ -173,7 +175,7 @@ function buildDemoReply(agent, message) {
       ? `${compactMessage.slice(0, 160).trimEnd()}...`
       : compactMessage;
   const action =
-    agent.role === "Research"
+    agent.role === "Researcher"
       ? "I would turn this into source checks, constraints, and follow-up questions."
       : agent.role === "Builder"
         ? "I would translate this into implementation steps, edge cases, and validation."
@@ -222,6 +224,7 @@ async function handleMethod(method, params, id, sendEvent) {
         const label = leadDepartment ? LEAD_LABELS[leadDepartment] : null;
         if (label) {
           const patternTitle =
+            label.title ||
             leadDepartment.charAt(0).toUpperCase() + leadDepartment.slice(1) + " Lead";
           const title = agent.role && agent.role.trim() ? agent.role.trim() : patternTitle;
           agent.title = title;
@@ -236,7 +239,10 @@ async function handleMethod(method, params, id, sendEvent) {
           }
           delete agent.description;
         } else {
-          delete agent.title;
+          const trimmedRole = typeof p.role === "string" ? p.role.trim() : "";
+          if (trimmedRole) {
+            agent.title = trimmedRole;
+          }
           delete agent.description;
         }
       }

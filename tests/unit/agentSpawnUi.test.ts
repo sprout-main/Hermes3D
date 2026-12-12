@@ -53,7 +53,7 @@ describe("agentSpawnUi source guards", () => {
   });
 
   it("applies the packet hierarchy profile on create submit success", () => {
-    expect(screenSource).toContain("profileForRole(created.id, packet.profile.role");
+    expect(screenSource).toContain("profileForRole(created.id, packet.roleClass");
     expect(screenSource).toContain("reportsToAgentId: packet.profile.reportsToAgentId");
     expect(screenSource).toContain("teamId: packet.profile.teamId");
     expect(screenSource).toContain("departmentId: packet.profile.departmentId");
@@ -91,6 +91,102 @@ describe("agentSpawnUi source guards", () => {
     expect(screenSource).toContain("spawnPacketForDelivery");
     expect(screenSource).toContain("handleChatSend(");
     expect(screenSource).toContain("...packet.guidelines");
+  });
+
+  it("shows an inline packet form before opening the create modal", () => {
+    expect(screenSource).toContain('data-testid="agents-spawn-packet-form"');
+    expect(screenSource).toContain("handleSpawnMemberForDepartment");
+    expect(screenSource).toContain("setSpawnFormTitle(packet.title)");
+    expect(screenSource).toContain("setSpawnFormRoleClass(packet.roleClass)");
+    expect(screenSource).toContain("setSpawnFormCharacteristics(packet.characteristics)");
+    expect(screenSource).toContain('data-testid="agents-spawn-title-input"');
+    expect(screenSource).toContain("spawnFormTitle");
+    expect(screenSource).toContain('data-testid="agents-spawn-role-class-select"');
+    expect(screenSource).toContain("spawnFormRoleClass");
+    expect(screenSource).toContain('value="member"');
+    expect(screenSource).toContain('value="contractor"');
+    expect(screenSource).toContain('value="intern"');
+    expect(screenSource).toContain('value="lead"');
+    expect(screenSource).toContain("spawnFormCanSpawnLead");
+    expect(screenSource).toContain("spawnerProfile?.role");
+    expect(screenSource).toContain('data-testid="agents-spawn-characteristics-input"');
+    expect(screenSource).toContain("spawnFormCharacteristics");
+    expect(screenSource).toContain("handleConfirmSpawnPacketForm");
+    expect(screenSource).toContain("handleCancelSpawnPacketForm");
+    expect(screenSource).toContain('data-testid="agents-spawn-packet-confirm"');
+    expect(screenSource).toContain("Confirm");
+    expect(screenSource).toContain('data-testid="agents-spawn-packet-cancel"');
+    expect(screenSource).toContain("Cancel");
+    expect(screenSource).toContain("roleClass: spawnFormRoleClass");
+    expect(screenSource).toContain("title: spawnFormTitle");
+    expect(screenSource).toContain("characteristics: spawnFormCharacteristics");
+  });
+
+  it("shows role, title, and characteristics in the banner and chat delivery", () => {
+    expect(screenSource).toContain("pendingSpawnOrder.roleClass");
+    expect(screenSource).toContain("pendingSpawnOrder.title");
+    expect(screenSource).toContain("pendingSpawnOrder.characteristics");
+    expect(screenSource).toContain("packet.roleClass");
+    expect(screenSource).toContain("packet.title");
+    expect(screenSource).toContain("packet.characteristics");
+  });
+
+  it("rechecks with packet.roleClass and best-effort applies the title", () => {
+    expect(screenSource.replace(/\r\n/g, "\n")).toContain(
+      "packet.departmentId,\n            packet.roleClass"
+    );
+    expect(screenSource).toContain("roleClass: packet.roleClass");
+    expect(screenSource).toContain('client.call("agents.update"');
+    expect(screenSource).toContain("role: packet.title");
+  });
+
+  it("rechecks the packet before any gateway create call and aborts on failure (S7-02)", () => {
+    const submitSource = screenSource.slice(
+      screenSource.indexOf("const handleCreateAgentSubmit")
+    );
+    expect(submitSource.indexOf("canLeadSpawn(")).toBeLessThan(
+      submitSource.indexOf("createGatewayAgent({ client, name })")
+    );
+    expect(submitSource.indexOf("currentStateWithDemo")).toBeLessThan(
+      submitSource.indexOf("createGatewayAgent({ client, name })")
+    );
+    expect(submitSource).toContain("validatedSpawnPacket = packet");
+    expect(submitSource).toContain("rebuiltPacket");
+    expect(submitSource).toContain("profileMatches");
+  });
+
+  it("surfaces a non-fatal error when the title apply fails (S7-03)", () => {
+    expect(screenSource).toContain(
+      "Agent created, but its spawn-order title could not be applied."
+    );
+    expect(screenSource).not.toContain("ignore failures");
+    expect(screenSource).not.toContain("Best-effort title apply");
+  });
+
+  it("queues spawn delivery when the created agent is not loaded yet and flushes on agents gain (S7-04)", () => {
+    expect(screenSource).toContain("pendingSpawnDeliveriesRef");
+    expect(screenSource).toContain(
+      "pendingSpawnDeliveriesRef.current.set(completion.agentId, {"
+    );
+    expect(screenSource).toContain("agentId: completion.agentId");
+    expect(screenSource).toContain("text: deliveryMessage");
+    expect(screenSource).toContain("pendingDeliveries.delete(agentId)");
+    expect(screenSource).toContain("[agents, handleChatSend, setError]");
+    expect(screenSource).not.toContain("Created agent not loaded yet");
+  });
+
+  it("shows an inline form error when the confirm packet is null (S7-05)", () => {
+    expect(screenSource).toContain("spawnFormError");
+    expect(screenSource).toContain("setSpawnFormError(");
+    expect(screenSource).toContain(
+      'data-testid="agents-spawn-packet-form-error"'
+    );
+    const confirmSource = screenSource.slice(
+      screenSource.indexOf("handleConfirmSpawnPacketForm"),
+      screenSource.indexOf("const persistAvatarProfile")
+    );
+    expect(confirmSource).toContain("if (!packet) {");
+    expect(confirmSource).toContain("setSpawnFormError(");
   });
 
   it("keeps the existing hierarchy spawn gate note", () => {
@@ -151,6 +247,9 @@ describe("spawn packet helpers against the screen wiring contract", () => {
       departmentId: "agents",
       reportsToAgentId: "demo-lead-agents",
     });
+    expect(packet?.roleClass).toBe("member");
+    expect(packet?.title).toBe("Agents Member");
+    expect(packet?.characteristics).toBe("Spawned Agents member via spawn-by-order");
     expect(packet?.guidelines.length).toBeGreaterThan(0);
     expect(resolveSpawnMemberName(packet?.departmentId ?? "", ["agents-member-1"])).toBe(
       "agents-member-2"

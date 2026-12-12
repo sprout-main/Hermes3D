@@ -104,19 +104,51 @@ describe("demo-gateway-adapter", () => {
       agent.id.startsWith("demo-lead-")
     );
     expect(leads).toHaveLength(5);
-    for (const lead of leads) {
-      const department = lead.id.slice("demo-lead-".length);
-      const label =
-        department.charAt(0).toUpperCase() + department.slice(1) + " Lead";
-      expect(lead.name).toBe(label);
-      expect(lead.role).toBe(label);
-      expect(lead.title).toBe(label);
-      expect(lead.description).toContain(label);
+    const expectedLeads: Record<string, { name: string; title: string }> =
+      {
+        "demo-lead-strategy": {
+          name: "Sana (Strategy Lead)",
+          title: "Strategy Lead",
+        },
+        "demo-lead-architecture": {
+          name: "Mika (Lead Architect)",
+          title: "Lead Architect",
+        },
+        "demo-lead-agents": {
+          name: "Theo (Agents Lead)",
+          title: "Agents Lead",
+        },
+        "demo-lead-experience": {
+          name: "Lena (Experience Lead)",
+          title: "Experience Lead",
+        },
+        "demo-lead-verification": {
+          name: "Omar (Verification Lead)",
+          title: "Verification Lead",
+        },
+      };
+    for (const [leadId, expected] of Object.entries(expectedLeads)) {
+      const lead = payload.agents.find((agent) => agent.id === leadId);
+      expect(lead?.name).toBe(expected.name);
+      expect(lead?.role).toBe(expected.title);
+      expect(lead?.title).toBe(expected.title);
+      expect(lead?.description).toContain(expected.title);
+      expect(lead?.description?.startsWith(expected.title)).toBe(true);
     }
+    const researcher = payload.agents.find(
+      (agent) => agent.id === "demo-researcher"
+    );
+    expect(researcher?.name).toBe("Ivy (Researcher)");
+    expect(researcher?.role).toBe("Researcher");
+    expect(researcher?.title).toBe("Researcher");
+    const builder = payload.agents.find((agent) => agent.id === "demo-builder");
+    expect(builder?.name).toBe("Rune (Builder)");
+    expect(builder?.role).toBe("Builder");
+    expect(builder?.title).toBe("Builder");
     const orchestrator = payload.agents.find(
       (agent) => agent.id === "demo-orchestrator"
     );
-    expect(orchestrator?.name).toBe("Avery");
+    expect(orchestrator?.name).toBe("Avery (COO)");
     expect(orchestrator?.role).toBe("COO (Orchestrator)");
     expect(orchestrator?.title).toBe("COO (Orchestrator)");
   });
@@ -162,7 +194,7 @@ describe("demo-gateway-adapter", () => {
 
     await handleMethod(
       "agents.update",
-      { agentId: "demo-lead-strategy", name: "Strategy Lead", role: "Strategy Lead" },
+      { agentId: "demo-lead-strategy", name: "Sana (Strategy Lead)", role: "Strategy Lead" },
       "42",
       () => {}
     );
@@ -175,9 +207,35 @@ describe("demo-gateway-adapter", () => {
     expect(lead?.description).toBe(
       "Strategy Lead — strategy department (meeting_room) — priorities, roadmap, standups"
     );
+
+    await handleMethod(
+      "agents.update",
+      { agentId: "demo-lead-architecture", name: "Mika (Lead Architect)", role: "" },
+      "arch-1",
+      () => {}
+    );
+    listed = await handleMethod("agents.list", {}, "arch-2", () => {});
+    agents = (
+      listed as { payload: { agents: Array<{ id: string; title?: string; description?: string }> } }
+    ).payload.agents;
+    lead = agents.find((agent) => agent.id === "demo-lead-architecture");
+    expect(lead?.title).toBe("Lead Architect");
+    expect(lead?.description).toBe(
+      "Lead Architect — architecture department (server_room) — runtime, settings, trust boundary"
+    );
+    await handleMethod(
+      "agents.update",
+      {
+        agentId: "demo-lead-architecture",
+        name: "Mika (Lead Architect)",
+        role: "Lead Architect",
+      },
+      "arch-3",
+      () => {}
+    );
   });
 
-  it("clears stale title and description for non-lead agents on agents.update (CR4-16)", async () => {
+  it("sets title from role for non-lead agents on agents.update (CR4-16 / S7-07)", async () => {
     const created = await handleMethod(
       "agents.create",
       { name: "Probe Update", role: "Probe" },
@@ -197,9 +255,67 @@ describe("demo-gateway-adapter", () => {
     ).payload.agents;
     const probe = agents.find((agent) => agent.id === agentId);
     expect(probe?.name).toBe("Probe Renamed");
-    expect(probe?.title).toBeUndefined();
+    expect(probe?.title).toBe("Probe Role");
     expect(probe?.description).toBeUndefined();
     await handleMethod("agents.delete", { agentId }, "47", () => {});
+  });
+
+  it("preserves Builder/Researcher titles on rename-only updates and sets title from a new role (S7-07)", async () => {
+    type ListedAgent = { id: string; name: string; role: string; title?: string };
+    const readAgent = async (id: string, agentId: string) => {
+      const listed = await handleMethod("agents.list", {}, id, () => {});
+      const agents = (
+        listed as { payload: { agents: ListedAgent[] } }
+      ).payload.agents;
+      return agents.find((agent) => agent.id === agentId);
+    };
+
+    await handleMethod(
+      "agents.update",
+      { agentId: "demo-builder", name: "Rune Renamed" },
+      "b-1",
+      () => {}
+    );
+    let builder = await readAgent("b-2", "demo-builder");
+    expect(builder?.name).toBe("Rune Renamed");
+    expect(builder?.role).toBe("Builder");
+    expect(builder?.title).toBe("Builder");
+
+    await handleMethod(
+      "agents.update",
+      { agentId: "demo-builder", role: "Rosewood" },
+      "b-3",
+      () => {}
+    );
+    builder = await readAgent("b-4", "demo-builder");
+    expect(builder?.role).toBe("Rosewood");
+    expect(builder?.title).toBe("Rosewood");
+
+    await handleMethod(
+      "agents.update",
+      { agentId: "demo-builder", name: "Rune (Builder)", role: "Builder" },
+      "b-5",
+      () => {}
+    );
+    builder = await readAgent("b-6", "demo-builder");
+    expect(builder?.name).toBe("Rune (Builder)");
+    expect(builder?.title).toBe("Builder");
+
+    await handleMethod(
+      "agents.update",
+      { agentId: "demo-researcher", name: "Ivy Renamed" },
+      "r-1",
+      () => {}
+    );
+    const researcher = await readAgent("r-2", "demo-researcher");
+    expect(researcher?.name).toBe("Ivy Renamed");
+    expect(researcher?.title).toBe("Researcher");
+    await handleMethod(
+      "agents.update",
+      { agentId: "demo-researcher", name: "Ivy (Researcher)" },
+      "r-3",
+      () => {}
+    );
   });
 
   it("preserves_coo_orchestrator_title_on_update_and_follows_non_orchestrator_role", async () => {
@@ -262,14 +378,14 @@ describe("demo-gateway-adapter", () => {
       "agents.update",
       {
         agentId: "demo-orchestrator",
-        name: "Avery",
+        name: "Avery (COO)",
         role: "COO (Orchestrator)",
       },
       "56",
       () => {}
     );
     result = await readOrchestrator("57");
-    expect(result.orchestrator?.name).toBe("Avery");
+    expect(result.orchestrator?.name).toBe("Avery (COO)");
     expect(result.orchestrator?.role).toBe("COO (Orchestrator)");
     expect(result.orchestrator?.title).toBe("COO (Orchestrator)");
   });
@@ -299,7 +415,7 @@ describe("demo-gateway-adapter", () => {
       (event) => event.payload?.state === "final"
     )?.payload?.message?.content;
     expect(finalContent).toContain(
-      "Avery here. Demo office is live and the team is synced."
+      "Avery (COO) here. Demo office is live and the team is synced."
     );
     expect(finalContent).toContain("I can coordinate the room");
     expect(finalContent).not.toContain("checking in from");

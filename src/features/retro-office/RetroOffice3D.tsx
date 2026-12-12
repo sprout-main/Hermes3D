@@ -92,6 +92,7 @@ import {
   ensureOfficePingPongTable,
   ensureOfficeQaLab,
   ensureOfficeSmsBooth,
+  ensureOfficeUniformRooms,
   ensureOfficeVerificationLeadDesk,
   ensureOfficeJukebox,
   ensureOfficeServerRoom,
@@ -175,6 +176,7 @@ import {
   markQaLabMigrationApplied,
   markSmsBoothMigrationApplied,
   markServerRoomMigrationApplied,
+  markUniformRoomsMigrationApplied,
   saveFurniture,
 } from "@/features/retro-office/core/persistence";
 import type {
@@ -2538,18 +2540,20 @@ const buildInitialFurnitureLayout = (
   ensureOfficeCooOffice(
     ensureOfficeVerificationLeadDesk(
       ensureOfficeDepartmentRooms(
-        ensureOfficeDepartmentAreas(
-          ensureOfficeKanbanBoard(
-            ensureOfficeJukebox(
-              ensureOfficeQaLab(
-                ensureOfficeGymRoom(
-                  ensureOfficeServerRoom(
-                    ensureOfficePhoneBooth(
-                      ensureOfficeSmsBooth(
-                        ensureOfficeAtm(
-                          ensureOfficePingPongTable(
-                            loadFurniture(storageNamespace) ??
-                              materializeDefaults(layoutPreset),
+        ensureOfficeUniformRooms(
+          ensureOfficeDepartmentAreas(
+            ensureOfficeKanbanBoard(
+              ensureOfficeJukebox(
+                ensureOfficeQaLab(
+                  ensureOfficeGymRoom(
+                    ensureOfficeServerRoom(
+                      ensureOfficePhoneBooth(
+                        ensureOfficeSmsBooth(
+                          ensureOfficeAtm(
+                            ensureOfficePingPongTable(
+                              loadFurniture(storageNamespace) ??
+                                materializeDefaults(layoutPreset),
+                            ),
                           ),
                         ),
                       ),
@@ -2559,6 +2563,7 @@ const buildInitialFurnitureLayout = (
               ),
             ),
           ),
+          storageNamespace,
         ),
         storageNamespace,
       ),
@@ -3310,6 +3315,10 @@ export function RetroOffice3D({
 
   useEffect(() => {
     markDepartmentRoomsMigrationApplied(storageNamespace);
+  }, [storageNamespace]);
+
+  useEffect(() => {
+    markUniformRoomsMigrationApplied(storageNamespace);
   }, [storageNamespace]);
 
   useEffect(() => {

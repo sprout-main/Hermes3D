@@ -32,6 +32,7 @@ import {
   type OfficeHierarchyRole,
   type OfficeHierarchyState,
 } from "@/lib/office/hierarchy";
+import { suggestedDemoProfile } from "@/lib/office/departments";
 
 export type AgentEditorSection = "avatar" | "hierarchy" | AgentFileName;
 
@@ -143,12 +144,19 @@ const HierarchyAssignmentPanel = ({
   onSave: (profile: AgentHierarchyProfile) => Promise<void> | void;
 }) => {
   const existingProfile = hierarchyState.byAgentId[agent.agentId] ?? null;
+  const suggestedProfile = existingProfile
+    ? null
+    : suggestedDemoProfile(agent.agentId);
   const [role, setRole] = useState<OfficeHierarchyRole>(
-    existingProfile?.role ?? "member",
+    existingProfile?.role ?? suggestedProfile?.role ?? "member",
   );
-  const [teamId, setTeamId] = useState(existingProfile?.teamId ?? "");
+  const [teamId, setTeamId] = useState(
+    existingProfile?.teamId ?? suggestedProfile?.teamId ?? "",
+  );
   const [reportsToAgentId, setReportsToAgentId] = useState(
-    existingProfile?.reportsToAgentId ?? "",
+    existingProfile?.reportsToAgentId ??
+      suggestedProfile?.reportsToAgentId ??
+      "",
   );
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -479,7 +487,13 @@ export const AgentEditorModal = ({
             {activeSection === "hierarchy" ? (
               hierarchyState && onHierarchySave ? (
                 <HierarchyAssignmentPanel
-                  key={agent.agentId}
+                  key={
+                    agent.agentId +
+                    ":" +
+                    (hierarchyState.byAgentId[agent.agentId]
+                      ? "explicit"
+                      : "suggested")
+                  }
                   agent={agent}
                   agents={agents}
                   hierarchyState={hierarchyState}

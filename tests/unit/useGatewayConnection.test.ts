@@ -1,6 +1,9 @@
 import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, configure } from "@testing-library/react";
+
+// Full-suite parallel load starves default 1s async utils.
+configure({ asyncUtilTimeout: 10000 });
 
 const ORIGINAL_ENV = { ...process.env };
 

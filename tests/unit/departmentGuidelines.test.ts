@@ -84,6 +84,9 @@ describe("department guidelines (firm-level verification seed)", () => {
       departmentId: "verification",
       fromLeadId: "demo-lead-verification",
       roleNeeded: "member",
+      roleClass: "member",
+      title: "Verification Member",
+      characteristics: "Run the firm agent file tests",
       taskSummary: "Run the firm agent file tests",
       guidelines: MEMBER_RULES,
       profile: {

@@ -1,3 +1,4 @@
+import { CANVAS_W } from "@/features/retro-office/core/constants";
 import type { FurnitureItem } from "@/features/retro-office/core/types";
 
 export type OfficeLayoutSnapshot = {
@@ -27,7 +28,7 @@ export const normalizeOfficeLayoutSnapshot = (
   const width =
     typeof value.width === "number" && Number.isFinite(value.width) && value.width > 0
       ? value.width
-      : 1800;
+      : CANVAS_W;
   const height =
     typeof value.height === "number" && Number.isFinite(value.height) && value.height > 0
       ? value.height

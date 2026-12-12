@@ -15,7 +15,7 @@ import type {
   PixelZone,
 } from "@/features/pixel-office/types";
 
-export const HQ_COLS = 68;
+export const HQ_COLS = 92;
 export const HQ_ROWS = 42;
 
 type Grid = PixelGroundTile[];
@@ -112,12 +112,20 @@ export const buildHermesHqMap = (): PixelOfficeMap => {
   // ---------------------------------------------------------------------
   fillRect(ground, "floor_cream", 6, 2, 48, 38);
   fillRect(ground, "floor_cream", 54, 2, 2, 38); // Corridor between HQ and east wing.
-  fillRect(ground, "floor_white", 57, 2, 9, 38); // East wing (agents/architecture).
-  fillRect(ground, "floor_wood", 57, 12, 9, 19); // COO office (east wing middle).
-  // S6-13: x56 divider strip floor before walls, so its door tiles read
-  // as floor (not grass); COO door tiles match the COO room floor.
-  fillRect(ground, "floor_white", 56, 2, 1, 38);
-  fillRect(ground, "floor_wood", 56, 17, 1, 2);
+  // East department quarter x57-82: cream base under the room walls and the
+  // corridors (vertical x69-70, horizontal y13-14 / y26-27), then each
+  // room's interior floor. Room blocks are 12x11 incl. walls (x57-68 /
+  // x71-82, y2-12 / y15-25 / y28-38); interiors are 10x9 like the west rooms.
+  fillRect(ground, "floor_cream", 57, 2, 26, 38);
+  // x56 divider strip floor before walls, so its corridor door tiles read
+  // as floor (not grass).
+  fillRect(ground, "floor_cream", 56, 2, 1, 38);
+  fillRect(ground, "floor_wood", 58, 3, 10, 9); // COO office (north-west).
+  fillRect(ground, "carpet_blue", 72, 3, 10, 9); // Strategy (north-east).
+  fillRect(ground, "carpet_purple", 58, 16, 10, 9); // Experience (mid-west).
+  fillRect(ground, "floor_white", 72, 16, 10, 9); // Agents (mid-east).
+  fillRect(ground, "floor_white", 58, 29, 10, 9); // Architecture (south-west).
+  fillRect(ground, "floor_white", 72, 29, 10, 9); // Verification (south-east).
   fillRect(ground, "carpet_blue", 18, 10, 10, 9); // Strategy room (west pod A).
   fillRect(ground, "carpet_purple", 29, 10, 10, 9); // Experience room (west pod B).
   // Left column of rooms.
@@ -136,12 +144,12 @@ export const buildHermesHqMap = (): PixelOfficeMap => {
   // ---------------------------------------------------------------------
   // Walls. Perimeter first, then interior dividers with door gaps.
   // ---------------------------------------------------------------------
-  hWall(ground, 1, 5, 66);
-  hWall(ground, 40, 5, 66);
+  hWall(ground, 1, 5, 83);
+  hWall(ground, 40, 5, 83);
   vWall(ground, 5, 1, 40, [35, 36]); // Entrance on the west side.
-  vWall(ground, 54, 1, 40, [17, 18]); // Former east wall, now HQ divider (S6-12: QA east gaps y36-37 closed; HQ<->wing via y17-18).
-  vWall(ground, 56, 1, 40, [9, 17, 18, 36, 37]); // East wing divider (doors: agents y9, COO y17-18, architecture y36-37).
-  vWall(ground, 66, 1, 40); // New east perimeter.
+  vWall(ground, 54, 1, 40, [17, 18]); // HQ divider; HQ<->wing ante-corridor (x55) doors.
+  vWall(ground, 56, 1, 40, [13, 14, 26, 27]); // Wing divider (doors into the horizontal corridors).
+  vWall(ground, 83, 1, 40); // East perimeter (grass margin x84-91 beyond).
   // Left column divider (meeting/phone/gym vs. central floor).
   vWall(ground, 17, 2, 39, [36, 37]); // S6-12: strategy west gaps y17-18 closed (strategy enters via its south door).
   // Meeting room south wall.
@@ -160,10 +168,19 @@ export const buildHermesHqMap = (): PixelOfficeMap => {
   // Server room walls.
   vWall(ground, 44, 24, 39, [30, 31]);
   hWall(ground, 24, 45, 53);
-  // East wing department rooms: agents north, COO office middle, architecture south.
-  // Entry is through the west wall (x=56) doors; the horizontal dividers stay closed.
-  hWall(ground, 11, 56, 66); // Agents | COO divider.
-  hWall(ground, 31, 56, 66); // COO | architecture divider.
+  // East department quarter: six uniform 12x11 blocks (walls incl.) in two
+  // columns (x57-68, x71-82) around the 2-tile vertical corridor x69-70.
+  // Doors (2 tiles) face the nearest horizontal corridor: the north row
+  // opens south (y12), the middle and south rows open north (y15 / y28).
+  for (const by of [2, 15, 28]) {
+    for (const bx of [57, 71]) {
+      const doorXs = [bx + 5, bx + 6];
+      hWall(ground, by, bx, bx + 11, by === 2 ? [] : doorXs);
+      hWall(ground, by + 10, bx, bx + 11, by === 2 ? doorXs : []);
+      vWall(ground, bx, by, by + 10);
+      vWall(ground, bx + 11, by, by + 10);
+    }
+  }
   // Strategy (west pod A) and experience (west pod B) rooms, doors to the floor south.
   vWall(ground, 28, 10, 18); // Strategy | experience divider.
   vWall(ground, 39, 9, 18); // Experience east wall.
@@ -171,7 +188,7 @@ export const buildHermesHqMap = (): PixelOfficeMap => {
   hWall(ground, 19, 28, 39, [34]); // Experience south wall.
 
   // Window panes along the north facade and key interior walls (Gather-style).
-  windows(ground, 1, [8, 9, 13, 14, 20, 21, 25, 26, 31, 32, 36, 37, 43, 44, 49, 50, 59, 60, 63, 64]);
+  windows(ground, 1, [8, 9, 13, 14, 20, 21, 25, 26, 31, 32, 36, 37, 43, 44, 49, 50, 59, 60, 63, 64, 74, 75, 79, 80]);
   windows(ground, 9, [19, 20, 26, 27, 30, 31, 36, 37]);
   windows(ground, 12, [8, 9, 14, 15]);
   windows(ground, 22, [7, 8, 13, 14]);
@@ -179,6 +196,25 @@ export const buildHermesHqMap = (): PixelOfficeMap => {
   // ---------------------------------------------------------------------
   // Objects.
   // ---------------------------------------------------------------------
+  // East department rooms: block origins (12x11 incl. walls) by desk prefix.
+  // Template per room: lead desk_monitor at the interior NW corner + chair
+  // south of it, plus a 2x2 member grid (offsets mirror the west pods).
+  // COO office is lead-only (S7-05): no member desks, 2 visitor chairs east.
+  const eastRooms = [
+    { prefix: "coo", bx: 57, by: 2 },
+    { prefix: "strategy", bx: 71, by: 2 },
+    { prefix: "experience", bx: 57, by: 15 },
+    { prefix: "agents", bx: 71, by: 15 },
+    { prefix: "architecture", bx: 57, by: 28 },
+    { prefix: "verification", bx: 71, by: 28 },
+  ];
+  const eastMemberOffsets = [
+    [2, 3],
+    [5, 3],
+    [2, 6],
+    [5, 6],
+  ] as const;
+
   const objects: PixelMapObject[] = [
     // Outdoors.
     obj("tree", 1, 3),
@@ -323,29 +359,27 @@ export const buildHermesHqMap = (): PixelOfficeMap => {
     obj("chair", 47, 32, false),
     obj("lamp", 52, 37),
 
-    // East wing: agents pod (north) and architecture pod (south).
-    obj("desk_monitor", 58, 4),
-    obj("desk_monitor", 61, 4),
-    obj("desk_monitor", 58, 7),
-    obj("desk_monitor", 61, 7),
-    obj("chair", 58, 5, false),
-    obj("chair", 61, 5, false),
-    obj("chair", 58, 8, false),
-    obj("chair", 61, 8, false),
-    obj("desk_monitor", 58, 32),
-    obj("desk_monitor", 61, 32),
-    obj("desk_monitor", 58, 35),
-    obj("desk_monitor", 61, 35),
-    obj("chair", 58, 33, false),
-    obj("chair", 61, 33, false),
-    obj("chair", 58, 36, false),
-    obj("chair", 61, 36, false),
-    // COO lead desk (middle east-wing room; the agents/architecture leads
-    // reuse the first desk of each existing cluster inside their rooms).
-    obj("desk_monitor", 60, 14),
-    obj("chair", 60, 15, false),
-    obj("plant", 64, 20),
   ];
+
+  // East department quarter template furniture (lead NW + 2x2 members).
+  for (const room of eastRooms) {
+    const ix = room.bx + 1;
+    const iy = room.by + 1;
+    objects.push(obj("desk_monitor", ix, iy), obj("chair", ix, iy + 1, false));
+    if (room.prefix === "coo") {
+      objects.push(
+        obj("chair", ix + 8, iy + 3, false),
+        obj("chair", ix + 8, iy + 6, false),
+      );
+      continue;
+    }
+    for (const [dx, dy] of eastMemberOffsets) {
+      objects.push(
+        obj("desk_monitor", ix + dx, iy + dy),
+        obj("chair", ix + dx, iy + dy + 1, false),
+      );
+    }
+  }
 
   // ---------------------------------------------------------------------
   // Desks (assignable seats). The github/qa desks are reserved stations.
@@ -363,20 +397,31 @@ export const buildHermesHqMap = (): PixelOfficeMap => {
     desk("desk-cx2", 34, 4, 34, 5),
     desk("desk-cx3", 30, 7, 30, 8),
     desk("desk-cx4", 34, 7, 34, 8),
-    desk("desk-east-agents1", 58, 4, 58, 5),
-    desk("desk-east-agents2", 61, 4, 61, 5),
-    desk("desk-east-agents3", 58, 7, 58, 8),
-    desk("desk-east-agents4", 61, 7, 61, 8),
-    desk("desk-east-architecture1", 58, 32, 58, 33),
-    desk("desk-east-architecture2", 61, 32, 61, 33),
-    desk("desk-east-architecture3", 58, 35, 58, 36),
-    desk("desk-east-architecture4", 61, 35, 61, 36),
-    // Map-level lead slots only: PixelOffice2D seating assignment is not
-    // wired for these desks (department seating fill is 3D-only, S6-14).
-    desk("desk-coo-lead", 60, 14, 60, 15),
-    // Verification lead reuses the qa_terminal object inside the QA lab.
-    desk("desk-verification-lead", 47, 31, 47, 32),
   ];
+
+  // East department quarter template desks: lead (interior NW) + 2x2 members.
+  // Map-level slots only: PixelOffice2D seating assignment is not wired for
+  // these desks (department seating fill is 3D-only).
+  for (const room of eastRooms) {
+    const ix = room.bx + 1;
+    const iy = room.by + 1;
+    desks.push(desk("desk-east-" + room.prefix + "-lead", ix, iy, ix, iy + 1));
+    if (room.prefix === "coo") continue;
+    eastMemberOffsets.forEach(([dx, dy], index) => {
+      desks.push(
+        desk(
+          "desk-east-" + room.prefix + (index + 1),
+          ix + dx,
+          iy + dy,
+          ix + dx,
+          iy + dy + 1,
+        ),
+      );
+    });
+  }
+
+  // Verification lead reuses the qa_terminal object inside the QA lab.
+  desks.push(desk("desk-verification-lead", 47, 31, 47, 32));
 
   // ---------------------------------------------------------------------
   // Stations for holds and idle wandering.
@@ -451,10 +496,13 @@ export const buildHermesHqMap = (): PixelOfficeMap => {
     zone("z-gym", "gym", "Gym", 6, 23, 11, 10),
     zone("z-lounge", "lounge", "Lounge", 18, 25, 16, 15),
     zone("z-game", "game_room", "Game room", 34, 25, 11, 9),
-    zone("qa-lab", "server", "QA lab", 45, 25, 9, 15),
-    zone("room-agents", "team_pod", "Agents", 57, 2, 9, 9),
-    zone("coo-office", "team_pod", "COO office", 57, 12, 9, 19),
-    zone("room-architecture", "team_pod", "Architecture", 57, 32, 9, 8),
+    zone("qa-lab", "server", "QA Lab", 45, 25, 9, 15),
+    zone("coo-office", "team_pod", "COO (Orchestrator) Office", 58, 3, 10, 9),
+    zone("room-strategy-east", "team_pod", "Strategy", 72, 3, 10, 9),
+    zone("room-experience-east", "team_pod", "Experience", 58, 16, 10, 9),
+    zone("room-agents", "team_pod", "Agents", 72, 16, 10, 9),
+    zone("room-architecture", "team_pod", "Architecture", 58, 29, 10, 9),
+    zone("room-verification", "team_pod", "Verification", 72, 29, 10, 9),
   ];
 
   return {

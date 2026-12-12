@@ -323,6 +323,10 @@ describe("office hierarchy UI wiring (source guards)", () => {
     expect(panel).toContain("hierarchyFlagsForRole(role)");
     expect(panel).toContain("Reports to");
     expect(panel).toContain("Save hierarchy");
+    // S7-08: panel key flips suggested -> explicit when a late-loaded
+    // explicit profile arrives, remounting the draft state.
+    expect(panel).toContain('? "explicit"');
+    expect(panel).toContain(': "suggested")');
     for (const role of [
       "owner",
       "executive",
@@ -535,5 +539,49 @@ describe("AgentEditorModal hierarchy section", () => {
     );
     expect(verificationTeam?.leadAgentId).toBeNull();
     expect(verificationTeam?.managerAgentId).toBeNull();
+  });
+
+  it("resyncs the hierarchy draft when an explicit profile arrives after mount (S7-08)", () => {
+    const agentOne = buildAgent("agent-1", "Agent One");
+    const agentTwo = buildAgent("agent-2", "Agent Two");
+    const onHierarchySave = vi.fn(async () => {});
+    const elementFor = (
+      hierarchyState: ReturnType<typeof normalizeOfficeHierarchyState>,
+    ) =>
+      createElement(AgentEditorModal, {
+        open: true,
+        client: {} as GatewayClient,
+        agents: [agentOne, agentTwo],
+        agent: agentOne,
+        onClose: () => {},
+        onAvatarSave: () => {},
+        hierarchyState,
+        onHierarchySave,
+      });
+
+    // No explicit profile at mount: suggested/default draft (member).
+    const { rerender } = render(
+      elementFor(normalizeOfficeHierarchyState({ byAgentId: {} })),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Hierarchy/ }));
+    expect(screen.getByLabelText("Role")).toHaveValue("member");
+
+    // Late-loaded explicit profile remounts the panel (key flips
+    // suggested -> explicit) and the draft resyncs to it.
+    rerender(
+      elementFor(
+        normalizeOfficeHierarchyState({
+          byAgentId: {
+            "agent-1": profileForRole("agent-1", "lead", {
+              teamId: "verification",
+              reportsToAgentId: "agent-2",
+            }),
+          },
+        }),
+      ),
+    );
+    expect(screen.getByLabelText("Role")).toHaveValue("lead");
+    expect(screen.getByLabelText("Team")).toHaveValue("verification");
+    expect(screen.getByLabelText("Reports to")).toHaveValue("agent-2");
   });
 });

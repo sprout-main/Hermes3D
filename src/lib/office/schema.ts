@@ -372,8 +372,8 @@ export const createStarterOfficeMap = (params: {
       points: [
         { x: 120, y: 270 },
         { x: 980, y: 270 },
-        { x: 980, y: 780 },
-        { x: 120, y: 780 },
+        { x: 980, y: 720 },
+        { x: 120, y: 720 },
       ],
     },
   };
@@ -398,8 +398,8 @@ export const createStarterOfficeMap = (params: {
       points: [
         { x: 1030, y: 560 },
         { x: 1480, y: 560 },
-        { x: 1480, y: 780 },
-        { x: 1030, y: 780 },
+        { x: 1480, y: 720 },
+        { x: 1030, y: 720 },
       ],
     },
   };
@@ -431,11 +431,12 @@ export const createStarterOfficeMap = (params: {
   };
   // Department zones (experience): desk_zone is a supported generic zone
   // kind with a name, so these need no renderer or normalizer changes.
-  // Starter zones are labels only: rectangles approximate department
-  // areas, capacity (4) matches the 3D cluster size, but they are not
-  // the same coordinates/map as the 3D department desk clusters. The
-  // COO (Orchestrator) office zone likewise is a capacity-1 label;
-  // the real COO room is the coo-office room in furnitureDefaults.
+  // Starter zones mirror the uniform 3D department room rects
+  // (360x280 in the east quarter, see furnitureDefaults); capacity (4)
+  // matches the 4 member desks per room (plus lead desk). The COO
+  // (Orchestrator) office zone is likewise the uniform room rect as a
+  // capacity-1 label; the real COO room is coo-office in
+  // furnitureDefaults.
   const departmentZone = (
     departmentId: string,
     name: string,
@@ -449,34 +450,34 @@ export const createStarterOfficeMap = (params: {
   });
   const departmentZones: OfficeZone[] = [
     departmentZone("strategy", "Strategy", [
-      { x: 120, y: 270 },
-      { x: 380, y: 270 },
-      { x: 380, y: 400 },
-      { x: 120, y: 400 },
-    ]),
-    departmentZone("architecture", "Architecture", [
-      { x: 400, y: 270 },
-      { x: 660, y: 270 },
-      { x: 660, y: 400 },
-      { x: 400, y: 400 },
-    ]),
-    departmentZone("agents", "Agents", [
-      { x: 680, y: 270 },
-      { x: 980, y: 270 },
-      { x: 980, y: 400 },
-      { x: 680, y: 400 },
+      { x: 1820, y: 40 },
+      { x: 2180, y: 40 },
+      { x: 2180, y: 320 },
+      { x: 1820, y: 320 },
     ]),
     departmentZone("experience", "Experience", [
-      { x: 120, y: 550 },
-      { x: 500, y: 550 },
-      { x: 500, y: 780 },
-      { x: 120, y: 780 },
+      { x: 2240, y: 40 },
+      { x: 2600, y: 40 },
+      { x: 2600, y: 320 },
+      { x: 2240, y: 320 },
+    ]),
+    departmentZone("agents", "Agents", [
+      { x: 2660, y: 40 },
+      { x: 3020, y: 40 },
+      { x: 3020, y: 320 },
+      { x: 2660, y: 320 },
+    ]),
+    departmentZone("architecture", "Architecture", [
+      { x: 1820, y: 400 },
+      { x: 2180, y: 400 },
+      { x: 2180, y: 680 },
+      { x: 1820, y: 680 },
     ]),
     departmentZone("verification", "Verification", [
-      { x: 520, y: 550 },
-      { x: 980, y: 550 },
-      { x: 980, y: 780 },
-      { x: 520, y: 780 },
+      { x: 2660, y: 400 },
+      { x: 3020, y: 400 },
+      { x: 3020, y: 680 },
+      { x: 2660, y: 680 },
     ]),
     {
       id: "zone_coo_office",
@@ -484,10 +485,10 @@ export const createStarterOfficeMap = (params: {
       name: "COO (Orchestrator) Office",
       shape: {
         points: [
-          { x: 680, y: 120 },
-          { x: 980, y: 120 },
-          { x: 980, y: 270 },
-          { x: 680, y: 270 },
+          { x: 2240, y: 400 },
+          { x: 2600, y: 400 },
+          { x: 2600, y: 680 },
+          { x: 2240, y: 680 },
         ],
       },
       capacity: 1,

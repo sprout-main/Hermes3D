@@ -101,6 +101,20 @@ Department of a given agent and its resolved lead are looked up in
 `leadAgentId` ?? manager profile in the department ?? lead profile,
 deterministic), and `isDepartmentLead`.
 
+**Auto-roles for the known demo roster.** `suggestedDemoProfile(agentId)`
+(`src/lib/office/departments.ts:191`) returns a draft for the 8 known demo
+ids (orchestrator executive/nulls; `demo-lead-<dept>` manager reporting to
+`demo-orchestrator`; `demo-researcher` member/strategy -> `demo-lead-strategy`;
+`demo-builder` member/experience -> `demo-lead-experience`) and `null` for
+non-demo or invalid-department ids. `withDemoAgentProfiles(state, agentIds)`
+(`:239`) synthesizes those drafts only for ids lacking an explicit profile
+(`:259`), then fills empty team `leadAgentId`s; the old lead-only name is a
+deprecated alias delegating to it (`:295`). In the editor,
+`HierarchyAssignmentPanel` seeds role/team/reportsTo from
+`suggestedDemoProfile` only when no explicit profile exists — explicit
+always wins (`src/features/agents/components/AgentEditorModal.tsx:146`-`:158`) —
+and authority flags still derive from the effective role (`:163`).
+
 ## 3. Authority matrix
 
 The four hierarchy flags are **derived from role** by
@@ -129,8 +143,11 @@ Notes:
   `OfficeScreen.tsx`), `canApprove` gates approvals (per-approval card in
   `AgentChatPanel.tsx` and the Agents page parent resolve handler in
   `AgentsPageScreen.tsx`), and `canDelegate` gates the spawn controls UI
-  (`AgentsPageScreen.tsx` create-agent spawn; `canLeadSpawn` in
-  `departmentSpawn.ts`). Managers/leads deliberately get
+  (`AgentsPageScreen.tsx` create-agent spawn; `canLeadSpawn(state, leadId, departmentId, roleClass)` in
+  `src/lib/office/departmentSpawn.ts:70`, where a lead-class `roleClass` —
+  `lead`, plus manager/owner/executive aliases via `departmentRoleClassForRole` —
+  is denied at `:82`-`:84` unless the spawner profile role is owner/executive,
+  so only owner/executive may spawn a lead). Managers/leads deliberately get
   `canApprove: false` — approval authority stays with owner/executive.
 - `canReview` is **display-only**: derived from role by
   `hierarchyFlagsForRole` (`src/lib/office/hierarchy.ts`) and shown in the
@@ -146,8 +163,16 @@ Notes:
 1. **Leader assigns outcome.** The COO (Orchestrator) decomposes the user request and
    assigns one outcome per workstream to a department lead.
 2. **Lead issues a spawn order packet.** The lead assesses capacity and issues
-   a packet containing: role, task, owned paths, a guidelines reference
-   (section 5), and acceptance tests. Minimum code satisfying the spec, exact
+   a packet containing: roleClass, title,
+   characteristics, role, task, owned paths, a guidelines reference
+   (section 5), and acceptance tests. In the office UI the packet is
+   `SpawnOrder` (`src/lib/office/departmentSpawn.ts:22`-`:28`, options at
+   `:35`-`:38`; defaults at `:100`-`:112` — title `<Department> Member`,
+   characteristics falls back to the task), shown in the spawn banner
+   (`AgentsPageScreen.tsx:2268`-`:2270`), applied best-effort as the new
+   agent's title via `agents.update` role (`AgentsPageScreen.tsx:1193`-`:1198`),
+   and delivered to the created agent by chat (`AgentsPageScreen.tsx:1276`-`:1278`
+   plus guidelines). Minimum code satisfying the spec, exact
    metrics, single-run tests.
 3. **Execution.**
    - **Path A — lead is primary.** A lead running as a primary session
@@ -233,39 +258,92 @@ rule bodies is authored per surface, not a failed mirror.
 | experience | The 3D/2D office experience: the visible product | `RetroOffice3D.tsx`, `PixelOffice2D`, shared place/layout contracts (`places.ts`) | jukebox studio · #ec4899 | demo-lead-experience (experience/experience-lead) | experience/threejs-engineer, experience/pixel-office-engineer |
 | verification | QA gate and compliance: nothing is done until it is verified | Lint/typecheck/test evidence, code review, smoke/doctor gates, ready/not-ready sign-off to the Leader | qa_lab · #22c55e | demo-lead-verification (verification/qa-lead) | verification/code-reviewer (contractor), verification/test-engineer |
 
-## 7. HQ layout — department rooms and the COO office (Sprint 6, landed)
+## 7. HQ layout — uniform department rooms and the COO office (Sprint 7, landed; supersedes Sprint 6 room rects)
 
-Each department and the COO (Orchestrator) have their own room in the 3D
-office. The contract is `roomId` + `leadDeskId` per department and the
-`COO_OFFICE` export in `src/lib/office/departments.ts:42` (strategy),
-`:51` (architecture), `:60` (agents), `:69` (experience), `:78`
-(verification — `qa-lab`), and `:85` (COO office). The 3D room
-rectangles are `DEPARTMENT_ROOM_RECTS`
-(`src/features/retro-office/core/furnitureDefaults.ts:1068`) and
-`COO_OFFICE_ROOM_RECT` (`:1082`); the rooms are added flag-gated by
-`hermes-office-department-rooms-migration-v1`
-(`src/features/retro-office/core/constants.ts:13`) through
-`ensureOfficeDepartmentRooms` / `ensureOfficeVerificationLeadDesk` /
-`ensureOfficeCooOffice` (`furnitureDefaults.ts:1291`, `:1353`,
-`:1380`), chained in `RetroOffice3D` after
-`ensureOfficeDepartmentAreas`
-(`src/features/retro-office/RetroOffice3D.tsx:2538`). Verification's
-room is the existing QA lab: no new outer walls, only the lead desk
-(shelf/plant/lamp/chair) inside it. QA corridor reachability (S6-09,
-`tests/unit/departmentRoomsReachability.test.ts:279`): the lead seat
-(first-free cell (57,23)) is ROAM-reached via the QA east-wall gap,
-the west-tunnel cell (54,11) is free but not ROAM-seen (sealed pocket;
-(54,10) blocked), and desk-1..4 seats stay in sealed interior pockets
-— interior-only except the lead.
+Every department and the COO (Orchestrator) share one equal 360x280
+room from a single template in a new east quarter. The contract is
+`roomId` + `leadDeskId` per department and the `COO_OFFICE` export in
+`src/lib/office/departments.ts:42` (strategy), `:51` (architecture),
+`:60` (agents), `:69` (experience), `:78` (verification —
+`room-verification`, the east uniform room), and `:84` (COO office).
+3D: `CANVAS_W` 3600 (`src/features/retro-office/core/constants.ts:31`),
+`UNIFORM_ROOM_W`/`UNIFORM_ROOM_H` 360x280
+(`src/features/retro-office/core/furnitureDefaults.ts:576`-`:577`),
+origins at `:583`-`:587` plus COO at `:590`, and
+`DEPARTMENT_ROOM_RECTS` / `COO_OFFICE_ROOM_RECT` at `:1272` / `:1287`
+(built by `uniformRectFromOrigin`). Origins (60px corridors,
+`:490`-`:494`): north row y40 — strategy x1820, experience x2240,
+agents x2660; south row y400 — architecture x1820, COO x2240,
+verification x2660. One shared `buildUniformRoomItems` (`:1507`)
+builds every room identically: perimeter walls with a south door
+(gap start +114 at `:1491`, wall call at `:1538`), rug, lead desk NW
+at +24,+20 (`:594`), member desks 2x2 at +24/+166,+110/+190
+(`:595`-`:600`), bookshelf east wall +302,+110 (50x60, `:1550`-`:1556`),
+plant NE +320,+20 (`:1557`-`:1561`), lamp SW +20,+238
+(`:1562`-`:1566`); the COO room uses the same shell with a 130-wide
+desk (`UNIFORM_COO_DESK_W` at `:1492`, applied at `buildAllUniformRoomItems`
+`:1596`-`:1602`) plus two visitor chairs (`:1567`-`:1582`). Rooms are
+added flag-gated by `hermes-office-uniform-rooms-migration-v1`
+(`src/features/retro-office/core/constants.ts:15`-`:16`) through
+`ensureOfficeUniformRooms` (`furnitureDefaults.ts:1737`; the Sprint 6
+ensure names delegate to it at `:1758`-`:1771`), chained in
+`RetroOffice3D` (`src/features/retro-office/RetroOffice3D.tsx:2543`,
+mark-applied at `:3321`). Verification's department room is the east
+uniform `room-verification`; the west QA lab remains a lab facility,
+not the department room (the Sprint 6 QA-lab department placement is
+superseded by the migration relocation). Builder fallback canvas is
+widened to the same 3600x720 local canvas: `createStarterOfficeMap({ width: 3600, height: 720 })`
+at `src/app/office/builder/page.tsx:9`-`:13`, where
+`LOCAL_OFFICE_CANVAS_WIDTH = CANVAS_W` (`src/features/retro-office/core/district.ts:18`,
+height 720 at `:19`; `CANVAS_W` 3600 at `constants.ts:31`).
 
-| Department | Own room (id, anchor area) | Lead desk | Member desks inside | Pixel room status |
+| Department | Own room (id, rect) | Lead desk | Member desks inside (1..4) | Pixel room status |
 |---|---|---|---|---|
-| COO (Orchestrator) | `coo-office` — rect x875, y205, w170, h115; door west at y215 | `coo-office-desk` (`executive_desk` at 883,213, facing 90) | None — capacity-1 office, no member desks | Landed (map): zone `coo-office` (57,12,9,19) and `desk-coo-lead` (60,14) in `src/features/pixel-office/map/hermesHqMap.ts:456` / `:376`; east-wing middle room walled at `:143`, `:165`–`:166` |
-| strategy | `room-strategy` — rect x185, y100, w295, h240, around the `meeting_room` anchor; door east at y220 | `dept-strategy-lead-desk` (330,118) | `dept-strategy-desk-1`.. `4` (225/340, 185/245) | Landed (map): zone `room-strategy` (18,10,10,9) at `hermesHqMap.ts:447`, walled west pod at `:168`–`:171`, desks `desk-a1`.. `a4` at `:354` |
-| architecture | `room-architecture` — rect x1910, y495, w290, h225, `server_room` anchor (east wing south); door north at x1950 | `dept-architecture-lead-desk` (2088,503) | `dept-architecture-desk-1`.. `4` (1950/2070, 590/660) | Landed (map): zone `room-architecture` (57,32,9,8) at `hermesHqMap.ts:457`, desks `desk-east-architecture1`.. `4` at `:370` |
-| agents | `room-agents` — rect x1910, y125, w290, h250, `server_room` gateway-bay anchor (east wing north); door south at x1950 | `dept-agents-lead-desk` (2088,308) | `dept-agents-desk-1`.. `4` (1950/2060, 165/240) | Landed (map): zone `room-agents` (57,2,9,9) at `hermesHqMap.ts:455`, desks `desk-east-agents1`.. `4` at `:366` |
-| experience | `room-experience` — rect x70, y360, w660, h125, `jukebox` anchor; door east at y395 | `dept-experience-lead-desk` (590,410) | `dept-experience-desk-1`.. `4` (110/230/350/470, 400) | Landed (map): zone `room-experience` (29,10,10,9) at `hermesHqMap.ts:448`, desks `desk-b1`.. `b4` at `:358` |
-| verification | `qa-lab` — the existing QA lab room (derived rect x1358, y40, w184, h640), `qa_lab` anchor; **no new walls** | `dept-verification-lead-desk` (1366,613), inside the QA lab | `dept-verification-desk-1`.. `4` (1420, 150/250/370/500), inside the QA lab | Landed (map): zone `qa-lab` (45,25,9,15) at `hermesHqMap.ts:454`, `desk-verification-lead` (47,31) reusing the `qa_terminal` object at `:378` |
+| COO (Orchestrator) | `coo-office` — uniform 360x280 at x2240, y400 (south row, middle, in the east quarter); south door | `coo-office-desk` at (2264,420), 130x55 | None — capacity-1 office (template adds 2 visitor chairs) | East uniform 12x11: block bx57,by2, zone `coo-office` (58,3,10,9) at `src/features/pixel-office/map/hermesHqMap.ts:500`, lead `desk-east-coo-lead`; capacity-1 parity (S7-05): lead-only — only `desk-east-coo-lead`, no `desk-east-coo1`..`4` member desks, plus 2 visitor chairs at (66,6) and (66,9) |
+| strategy | `room-strategy` — uniform 360x280 at x1820, y40 (north row, west) | `dept-strategy-lead-desk` (1844,60) | `dept-strategy-desk-1`..`4` (1844,150), (1986,150), (1844,230), (1986,230) | East uniform 12x11: block bx71,by2, zone `room-strategy-east` (72,3,10,9) at `hermesHqMap.ts:501`; **west exception:** legacy west pod `room-strategy` (18,10,10,9) at `:492` with `desk-a1`..`a4` at `:388`-`:391` retained |
+| experience | `room-experience` — uniform 360x280 at x2240, y40 (north row, middle) | `dept-experience-lead-desk` (2264,60) | `dept-experience-desk-1`..`4` (2264,150), (2406,150), (2264,230), (2406,230) | East uniform 12x11: block bx57,by15, zone `room-experience-east` (58,16,10,9) at `:502`; **west exception:** legacy west pod `room-experience` (29,10,10,9) at `:493` with `desk-b1`..`b4` at `:392`-`:395` retained |
+| agents | `room-agents` — uniform 360x280 at x2660, y40 (north row, east) | `dept-agents-lead-desk` (2684,60) | `dept-agents-desk-1`..`4` (2684,150), (2826,150), (2684,230), (2826,230) | East uniform 12x11 only: block bx71,by15, zone `room-agents` (72,16,10,9) at `:503` — no west pod |
+| architecture | `room-architecture` — uniform 360x280 at x1820, y400 (south row, west) | `dept-architecture-lead-desk` (1844,420) | `dept-architecture-desk-1`..`4` (1844,510), (1986,510), (1844,590), (1986,590) | East uniform 12x11 only: block bx57,by28, zone `room-architecture` (58,29,10,9) at `:504` — no west pod |
+| verification | `room-verification` — uniform 360x280 at x2660, y400 (south row, east) | `dept-verification-lead-desk` (2684,420) | `dept-verification-desk-1`..`4` (2684,510), (2826,510), (2684,590), (2826,590) | East uniform 12x11 only (department room): block bx71,by28, zone `room-verification` (72,29,10,9) at `:505`; west `qa-lab` (45,25,9,15) at `:499` remains a lab facility, with `desk-verification-lead` (47,31) at `:424` reusing the `qa_terminal` object at `:358` |
+
+Pixel status is map-level only. The east quarter is six uniform
+12x11 blocks including walls (x57-68 / x71-82, rows y2-12 / y15-25 /
+y28-38; interiors 10x9) at `hermesHqMap.ts:117`-`:118`, with block
+origins in `eastRooms` at `:202`-`:209` (coo 57,2; strategy 71,2;
+experience 57,15; agents 71,15; architecture 57,28; verification
+71,28) and one template per room — lead desk at the interior NW
+corner plus a 2x2 member grid (objects loop at `:365`, desks loop at
+`:405`), except the COO office which is lead-only capacity-1 parity:
+the `coo` branch keeps only `desk-east-coo-lead` (member desks skipped
+at `:409`) and adds 2 visitor chairs east (objects at `:369`-`:374`;
+asserted at `tests/unit/pixelOfficeMap.test.ts:173`-`:183`). Doors are 2 tiles facing the nearest horizontal
+corridor: the north row opens south (y12), the middle and south rows
+open north (y15 / y28) (`:171`-`:182`; door tiles verified in
+`tests/unit/pixelOfficeMap.test.ts:202`-`:208`). West exception:
+strategy and experience keep their pre-existing west pods with 10x9
+interior zones (`tests/unit/pixelOfficeMap.test.ts:122`-`:126`
+records the retained pods and qa-lab as a lab facility, not the
+verification department room) in addition to their east uniform
+rooms; agents, architecture, verification, and the COO have no west
+department pod. The east template desks are map-level slots only
+(`hermesHqMap.ts:394`-`:396`): department/lead/COO seating fill
+remains 3D-only — pixel agents are not seated by department.
+
+Demo agent roster — naming contract `FirstName (Title)`, 8 agents in
+the `agents` map (`server/demo-gateway-adapter.js:11`-`:96`):
+
+- `demo-orchestrator` — **Avery (COO)** — title `COO (Orchestrator)` (`:13`-`:18`; parenthetical shortens the full title)
+- `demo-researcher` — **Ivy (Researcher)** — title `Researcher` (`:23`-`:28`)
+- `demo-builder` — **Rune (Builder)** — title `Builder`, role `Builder` (`:35`-`:38`)
+- `demo-lead-strategy` — **Sana (Strategy Lead)** — title `Strategy Lead` (`:42`-`:47`)
+- `demo-lead-architecture` — **Mika (Lead Architect)** — title `Lead Architect` (`:53`-`:58`)
+- `demo-lead-agents` — **Theo (Agents Lead)** — title `Agents Lead` (`:64`-`:69`)
+- `demo-lead-experience` — **Lena (Experience Lead)** — title `Experience Lead` (`:75`-`:80`)
+- `demo-lead-verification` — **Omar (Verification Lead)** — title `Verification Lead` (`:86`-`:91`)
+
+Locked by `tests/unit/demoGatewayAdapter.test.ts:107`-`:152` (leads,
+researcher, and orchestrator name/title/role; builder name/role/title at
+`:144`-`:147`).
 
 Seating: in `OfficeScreen` the resolved department lead prefers the
 department lead desk (`src/features/office/screens/OfficeScreen.tsx:1725`),
@@ -275,25 +353,14 @@ and the COO candidate — executive/owner profile first, else
 assignments still win and are never mutated by this fill. Demo leads
 are seated the same way (S6-07): the loop builds
 `hierarchyWithDemoLeads` via `withDemoDepartmentLeadProfiles`
-(`OfficeScreen.tsx:1708`; synthesis skips existing profiles at
-`src/lib/office/departments.ts:208`) and calls
+(`OfficeScreen.tsx:1708`, a deprecated alias delegating to
+`withDemoAgentProfiles` at `src/lib/office/departments.ts:295`; synthesis
+covers the full 8-agent demo roster and skips existing profiles at `:259`)
+and calls
 `departmentForAgent(hierarchyWithDemoLeads, agent.agentId)`
 (`OfficeScreen.tsx:1736`), so `demo-lead-*` agents resolve their
-department and lead desk without an explicit profile. The starter
-schema zone `zone_coo_office` (capacity 1,
-`src/lib/office/schema.ts:482`) is a label only; the real COO room is
-the `coo-office` room above.
-
-Pixel status is map-level only, with full perimeter enclosure: each
-department room perimeter is walled except exactly its intended door
-tiles — strategy `21,19`, experience `34,19`, agents `56,9`, COO
-`56,17`/`56,18`, architecture `56,36`/`56,37`, qa-lab `44,30`/`44,31`
-(S6-12 test at `tests/unit/pixelOfficeMap.test.ts:173`) — and the x56
-door tiles are floored (`floor_white` at `hermesHqMap.ts:119`, COO
-`floor_wood` at `:120`; test at `pixelOfficeMap.test.ts:208`). The
-pixel lead slots (`desk-coo-lead` at `:376`,
-`desk-verification-lead` at `:378`) remain map-level only, under the
-comment at `:374` (S6-14): department/lead/COO seating fill is
-3D-only — `PixelOffice2D` receives no `deskAssignmentByDeskUid`
-(no match in `src/features/pixel-office/PixelOffice2D.tsx`), so pixel
-agents are not seated by department.
+department and lead desk without an explicit profile. Starter schema
+zones mirror the uniform rects (`src/lib/office/schema.ts:434`-`:439`,
+department zones at `:452`-`:481`); `zone_coo_office` (capacity 1,
+`:483`) is a label only — the real COO room is the `coo-office` room
+above.

@@ -28,6 +28,7 @@ import {
   ensureOfficeCooOffice,
   ensureOfficeDepartmentAreas,
   ensureOfficeDepartmentRooms,
+  ensureOfficeUniformRooms,
   ensureOfficeVerificationLeadDesk,
   materializeDefaults,
 } from "@/features/retro-office/core/furnitureDefaults";
@@ -47,7 +48,7 @@ import {
   CANVAS_W,
   DEPARTMENT_AREAS_MIGRATION_KEY,
   DEPARTMENT_ROOMS_MIGRATION_KEY,
-  QA_LAB_END_X,
+  DEPARTMENT_UNIFORM_ROOMS_MIGRATION_KEY,
 } from "@/features/retro-office/core/constants";
 import {
   CITY_PATH_ZONE,
@@ -59,8 +60,10 @@ import {
 import {
   hasDepartmentAreasMigrationApplied,
   hasDepartmentRoomsMigrationApplied,
+  hasUniformRoomsMigrationApplied,
   markDepartmentAreasMigrationApplied,
   markDepartmentRoomsMigrationApplied,
+  markUniformRoomsMigrationApplied,
 } from "@/features/retro-office/core/persistence";
 import { createStarterOfficeMap } from "@/lib/office/schema";
 
@@ -124,7 +127,7 @@ describe("OFFICE_DEPARTMENTS contract", () => {
         charter: "QA gate and compliance",
         color: "#22c55e",
         placeId: "qa_lab",
-        roomId: "qa-lab",
+        roomId: "room-verification",
         leadDeskId: "dept-verification-lead-desk",
       },
     ]);
@@ -379,7 +382,6 @@ describe("withDemoDepartmentLeadProfiles (demo synthesis)", () => {
       "alice",
       "demo-lead-revenue",
       "demo-lead-",
-      "demo-orchestrator",
     ]);
     expect(Object.keys(next.byAgentId)).toEqual([]);
     expect(
@@ -432,7 +434,7 @@ describe("department desk clusters in furnitureDefaults", () => {
 
   it("keeps every department desk inside canvas bounds (CR4-02)", () => {
     const [deskW, deskH] = ITEM_FOOTPRINT.desk_cubicle ?? [100, 55];
-    expect(CANVAS_W).toBe(2400);
+    expect(CANVAS_W).toBe(3600);
     expect(CANVAS_H).toBe(1800);
     expect(OFFICE_DEPARTMENT_DESKS).toHaveLength(20);
     for (const desk of OFFICE_DEPARTMENT_DESKS) {
@@ -441,37 +443,20 @@ describe("department desk clusters in furnitureDefaults", () => {
       expect(desk.x + deskW).toBeLessThanOrEqual(CANVAS_W);
       expect(desk.y + deskH).toBeLessThanOrEqual(CANVAS_H);
     }
-    // Verification desks sit west of the QA lab end wall (reachable via
-    // the QA lab west door; east of that wall is sealed by a full wall).
-    for (const desk of OFFICE_DEPARTMENT_DESKS.filter((d) =>
-      d._uid.startsWith("dept-verification-"),
-    )) {
-      expect(desk.x + deskW).toBeLessThanOrEqual(QA_LAB_END_X);
-    }
-    // S6-08: architecture desks clear the south wall inner edge
-    // (room rect bottom 720 minus wall thickness 8 = 712); desks 3/4
-    // sit at y655 (bottom 710), moved north 5px from y660.
-    for (const desk of OFFICE_DEPARTMENT_DESKS.filter((d) =>
-      d._uid.startsWith("dept-architecture-"),
-    )) {
-      expect(desk.y + deskH, desk._uid + " bottom vs south wall inner").toBeLessThanOrEqual(712);
-      expect(getItemBounds(desk).y + getItemBounds(desk).h, desk._uid).toBeLessThanOrEqual(712);
+    // Uniform rooms (migration v3): every department desk sits in the
+    // east-quarter rooms (x>=1820); the lowest desk bottom is the south
+    // row member row 2 at y590+55=645, clearing the south wall inner
+    // edge of the 720-high LOCAL slab.
+    for (const desk of OFFICE_DEPARTMENT_DESKS) {
+      expect(desk.x, desk._uid).toBeGreaterThanOrEqual(1844);
+      expect(desk.y + deskH, desk._uid).toBeLessThanOrEqual(680);
     }
     expect(
-      OFFICE_DEPARTMENT_DESKS.find((d) => d._uid === "dept-architecture-desk-3")?.y,
-    ).toBe(655);
+      OFFICE_DEPARTMENT_DESKS.find((d) => d._uid === "dept-architecture-desk-3"),
+    ).toMatchObject({ x: 1844, y: 590 });
     expect(
-      OFFICE_DEPARTMENT_DESKS.find((d) => d._uid === "dept-architecture-desk-4")?.y,
-    ).toBe(655);
-    // Agents/architecture clusters moved into the east wing (x>=1900,
-    // east of QA_LAB_END_X); other clusters stay west.
-    for (const desk of OFFICE_DEPARTMENT_DESKS.filter(
-      (d) =>
-        d._uid.startsWith("dept-agents-") ||
-        d._uid.startsWith("dept-architecture-"),
-    )) {
-      expect(desk.x).toBeGreaterThanOrEqual(1900);
-    }
+      OFFICE_DEPARTMENT_DESKS.find((d) => d._uid === "dept-architecture-desk-4"),
+    ).toMatchObject({ x: 1986, y: 590 });
   });
 
   it("keeps department desks inside LOCAL_OFFICE bounds and snapshot width covering defaults (CR5-01)", () => {
@@ -580,7 +565,7 @@ describe("department desk clusters in furnitureDefaults", () => {
       const current = OFFICE_DEPARTMENT_DESKS.find((d) => d._uid === v1._uid);
       const relocated = result.find((i) => i._uid === v1._uid);
       expect(relocated).toMatchObject({ x: current?.x, y: current?.y });
-      expect(relocated?.x).toBeGreaterThanOrEqual(1900);
+      expect(relocated?.x).toBeGreaterThanOrEqual(1800);
     }
     // Idempotent: relocated desks are at current coords, never moved again.
     expect(ensureOfficeDepartmentAreas(result)).toBe(result);
@@ -612,8 +597,8 @@ describe("department desk clusters in furnitureDefaults", () => {
     const blocker: FurnitureItem = {
       _uid: "blocker-1",
       type: "plant",
-      x: 1950,
-      y: 165,
+      x: 2684,
+      y: 150,
     };
     const result = ensureOfficeDepartmentAreas([blocker]);
     expect(result[0]).toBe(blocker);
@@ -632,9 +617,10 @@ describe("department desk clusters in furnitureDefaults", () => {
     try {
       const result = ensureOfficeDepartmentAreas(layout);
       expect(result.some((i) => i._uid === "dept-agents-desk-1")).toBe(false);
+      // Uniform template: agents desk-2 at origin (2660,40) + (166,110).
       expect(result.find((i) => i._uid === "dept-agents-desk-2")).toMatchObject({
-        x: 2060,
-        y: 165,
+        x: 2826,
+        y: 150,
       });
     } finally {
       try {
@@ -660,44 +646,30 @@ describe("department desk clusters in furnitureDefaults", () => {
     }
   });
 
-  it("verification lead seat cell is strict-BFS-reached from ROAM_POINTS[0] (S6-09, defaults grid)", () => {
-    // Probe verdict: widening the gym-east/QA-west doors alone leaves
-    // BFS seen-count unchanged (5285, tunnel sealed by kettlebell and
-    // test_bench pads); the QA east-wall corridor (gap y550-650) from
-    // the east wing south loop is the connecting fix (5299 cells).
-    const grid = buildNavGrid(materializeDefaults("office"));
-    const cols = Math.ceil(CANVAS_W / 25);
-    const rows = Math.ceil(CANVAS_H / 25);
-    const seen = new Uint8Array(cols * rows);
-    const stack: Array<[number, number]> = [
-      [Math.floor(ROAM_POINTS[0].x / 25), Math.floor(ROAM_POINTS[0].y / 25)],
-    ];
-    while (stack.length > 0) {
-      const [c, r] = stack.pop() as [number, number];
-      const idx = r * cols + c;
-      if (seen[idx] || grid[idx]) continue;
-      seen[idx] = 1;
-      for (const [dc, dr] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
-        const nc = c + dc;
-        const nr = r + dr;
-        if (nc >= 0 && nr >= 0 && nc < cols && nr < rows && !seen[nr * cols + nc]) {
-          stack.push([nc, nr]);
-        }
-      }
+  it("west QA lab facility remains in defaults (uniform rooms are east)", () => {
+    const defaults = materializeDefaults("office");
+    // QA lab facility furniture west of the east quarter is untouched by
+    // the uniform-room migration (verification dept room is now east).
+    expect(defaults).toContainEqual(
+      expect.objectContaining({ type: "qa_terminal", x: 1374, y: 92 }),
+    );
+    expect(defaults).toContainEqual(
+      expect.objectContaining({ type: "test_bench", x: 1372, y: 316 }),
+    );
+    // Verification member desks now sit in the uniform east room.
+    for (const desk of defaults.filter((d) =>
+      d._uid.startsWith("dept-verification-desk-"),
+    )) {
+      expect(desk.x).toBeGreaterThanOrEqual(2684);
     }
-    // Verification lead desk seat point (1406,608) -> cell (56,24).
-    expect(grid[24 * cols + 56], "lead seat cell (56,24) free").toBe(0);
-    expect(seen[24 * cols + 56], "lead seat cell (56,24) ROAM-reached").toBe(1);
-    expect(seen[23 * cols + 61], "QA east door tunnel (61,23) ROAM-reached").toBe(1);
-    // Widened north tunnel row11 is free (still a sealed pocket).
-    expect(grid[11 * cols + 53], "gym/QA north tunnel (53,11) free").toBe(0);
-    expect(seen[11 * cols + 53], "gym/QA north tunnel (53,11) sealed pocket").toBe(0);
-  });
-});
+  });});
 describe("department rooms in furnitureDefaults", () => {
   const buildRoomLayout = () => {
     const base = materializeDefaults("office");
-    let layout = ensureOfficeDepartmentRooms(base);
+    let layout = ensureOfficeDepartmentAreas(base);
+    layout = ensureOfficeUniformRooms(layout);
+    // Sprint 6 ensures delegate to the uniform ensure (names kept).
+    layout = ensureOfficeDepartmentRooms(layout);
     layout = ensureOfficeVerificationLeadDesk(layout);
     layout = ensureOfficeCooOffice(layout);
     return { base, layout };
@@ -715,6 +687,10 @@ describe("department rooms in furnitureDefaults", () => {
     bounds.y >= rect.y &&
     bounds.x + bounds.w <= rect.x + rect.w &&
     bounds.y + bounds.h <= rect.y + rect.h;
+  const overlaps = (
+    a: { x: number; y: number; w: number; h: number },
+    b: { x: number; y: number; w: number; h: number },
+  ) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 
   it("department metadata carries room and lead desk ids; COO_OFFICE is exact", () => {
     const expected: Record<string, [string, string]> = {
@@ -722,7 +698,7 @@ describe("department rooms in furnitureDefaults", () => {
       architecture: ["room-architecture", "dept-architecture-lead-desk"],
       agents: ["room-agents", "dept-agents-lead-desk"],
       experience: ["room-experience", "dept-experience-lead-desk"],
-      verification: ["qa-lab", "dept-verification-lead-desk"],
+      verification: ["room-verification", "dept-verification-lead-desk"],
     };
     for (const dept of OFFICE_DEPARTMENTS) {
       expect([dept.roomId, dept.leadDeskId], dept.id).toEqual(
@@ -736,31 +712,64 @@ describe("department rooms in furnitureDefaults", () => {
       deskId: "coo-office-desk",
       name: "COO (Orchestrator) Office",
     });
-    expect(DEPARTMENT_ROOM_RECTS.strategy).toEqual({
-      x: 185,
-      y: 100,
-      w: 295,
-      h: 240,
-    });
-    expect(DEPARTMENT_ROOM_RECTS.architecture).toEqual({
-      x: 1910,
-      y: 495,
-      w: 290,
-      h: 225,
-    });
-    expect(DEPARTMENT_ROOM_RECTS.agents).toEqual({
-      x: 1910,
-      y: 125,
-      w: 290,
-      h: 250,
-    });
-    expect(DEPARTMENT_ROOM_RECTS.experience).toEqual({
-      x: 70,
-      y: 360,
-      w: 650,
-      h: 145,
-    });
-    expect(COO_OFFICE_ROOM_RECT).toEqual({ x: 875, y: 205, w: 170, h: 125 });
+    // Uniform 360x280 rects in the east quarter (migration v3).
+    expect(DEPARTMENT_ROOM_RECTS.strategy).toEqual({ x: 1820, y: 40, w: 360, h: 280 });
+    expect(DEPARTMENT_ROOM_RECTS.experience).toEqual({ x: 2240, y: 40, w: 360, h: 280 });
+    expect(DEPARTMENT_ROOM_RECTS.agents).toEqual({ x: 2660, y: 40, w: 360, h: 280 });
+    expect(DEPARTMENT_ROOM_RECTS.architecture).toEqual({ x: 1820, y: 400, w: 360, h: 280 });
+    expect(DEPARTMENT_ROOM_RECTS.verification).toEqual({ x: 2660, y: 400, w: 360, h: 280 });
+    expect(COO_OFFICE_ROOM_RECT).toEqual({ x: 2240, y: 400, w: 360, h: 280 });
+  });
+
+  it("uniform template: lead/member desk offsets identical across all 5 departments", () => {
+    const { layout } = buildRoomLayout();
+    // Template offsets (room origin -> desk origin). Desk-2/4 x is +166
+    // (not +164) and the south door gap is +114..+194 (aisle-aligned,
+    // not room-centered): with +140/+164 the door tunnel column lands
+    // in the desk-4 column for every origin and strict BFS seals the
+    // interior (see furnitureDefaults deviation note + BFS test below).
+    const expectedOffsets = [
+      [24, 20],
+      [24, 110],
+      [166, 110],
+      [24, 190],
+      [166, 190],
+    ];
+    for (const dept of OFFICE_DEPARTMENTS) {
+      const rect = DEPARTMENT_ROOM_RECTS[dept.id];
+      const ids = [dept.leadDeskId, ...OFFICE_DEPARTMENT_DESK_IDS[dept.id]];
+      const offsets = ids.map((id) => {
+        const desk = mustByUid(layout, id);
+        return [desk.x - rect.x, desk.y - rect.y] as const;
+      });
+      expect(offsets, dept.id).toEqual(expectedOffsets);
+    }
+    // COO office: same NW lead offset, wider 130x55 executive cubicle.
+    const cooDesk = mustByUid(layout, COO_OFFICE.deskId);
+    expect([cooDesk.x - COO_OFFICE_ROOM_RECT.x, cooDesk.y - COO_OFFICE_ROOM_RECT.y]).toEqual([24, 20]);
+    expect(cooDesk).toMatchObject({ type: "desk_cubicle", w: 130, h: 55 });
+    // Shelf/plant/lamp sit at identical relative spots in every room.
+    const accessoryOffsets = (prefix: string) =>
+      (["shelf", "plant", "lamp"] as const).map((kind) => {
+        const item = mustByUid(layout, prefix + "-" + kind);
+        const rect =
+          prefix === "coo-office"
+            ? COO_OFFICE_ROOM_RECT
+            : DEPARTMENT_ROOM_RECTS[
+                prefix.replace("room-", "") as keyof typeof DEPARTMENT_ROOM_RECTS
+              ];
+        return [item.x - rect.x, item.y - rect.y] as const;
+      });
+    const reference = accessoryOffsets("room-strategy");
+    expect(reference).toEqual([
+      [302, 110],
+      [320, 20],
+      [20, 238],
+    ]);
+    for (const dept of OFFICE_DEPARTMENTS) {
+      expect(accessoryOffsets(dept.roomId), dept.id).toEqual(reference);
+    }
+    expect(accessoryOffsets("coo-office")).toEqual(reference);
   });
 
   it("each room rect contains its 4 cluster desks and its lead desk", () => {
@@ -774,28 +783,88 @@ describe("department rooms in furnitureDefaults", () => {
       const leadBounds = getItemBounds(mustByUid(layout, dept.leadDeskId));
       expect(boundsInsideRect(rect, leadBounds), dept.leadDeskId).toBe(true);
     }
-    // Verification lead desk sits inside the QA lab, west of its east wall.
-    const verificationLead = getItemBounds(
-      mustByUid(layout, "dept-verification-lead-desk"),
-    );
-    expect(verificationLead.x + verificationLead.w).toBeLessThanOrEqual(
-      QA_LAB_END_X,
-    );
     const cooDesk = mustByUid(layout, COO_OFFICE.deskId);
-    // Cubicle type: the desk pipeline (deskItems, getDeskLocations,
-    // assignment, monitor) is cubicle-only; executive_desk is dead there.
     expect(cooDesk.type).toBe("desk_cubicle");
     expect(cooDesk.w).toBe(130);
-    expect(boundsInsideRect(COO_OFFICE_ROOM_RECT, getItemBounds(cooDesk))).toBe(
-      true,
-    );
+    expect(boundsInsideRect(COO_OFFICE_ROOM_RECT, getItemBounds(cooDesk))).toBe(true);
+    // COO room has no member desks, instead 2 visitor chairs east side.
+    expect(
+      layout.filter((i) => i._uid.startsWith("coo-office-visitor-chair-")).map((i) => i._uid).sort(),
+    ).toEqual(["coo-office-visitor-chair-1", "coo-office-visitor-chair-2"]);
+  });
+
+  it("skips a uniform room wall segment overlapping a pre-existing custom item (S7-04)", () => {
+    const blocker: FurnitureItem = {
+      _uid: "custom-blocker-1",
+      id: "custom-blocker-1",
+      type: "bookshelf",
+      x: 1900,
+      y: 40,
+      w: 60,
+      h: 30,
+    };
+    const result = ensureOfficeUniformRooms([blocker]);
+    expect(result[0]).toBe(blocker);
+    // Strategy north wall (x1820,y40,360x8) overlaps the blocker: skipped.
+    expect(result.some((i) => i._uid === "room-strategy-wall-1")).toBe(false);
+    expect(result.some((i) => i.type === "wall" && i.x === 1820 && i.y === 40 && i.w === 360)).toBe(false);
+    // Other strategy walls and other rooms' walls are still added.
+    expect(result.some((i) => i._uid === "room-strategy-wall-2")).toBe(true);
+    expect(result.some((i) => i._uid === "room-agents-wall-1")).toBe(true);
+    expect(result.some((i) => i._uid === "room-agents-door")).toBe(true);
+    // No added wall overlaps the pre-existing custom item.
+    const blockerBounds = getItemBounds(blocker);
+    for (const item of result) {
+      if (item.type !== "wall" || item._uid === "custom-blocker-1") continue;
+      expect(overlaps(getItemBounds(item), blockerBounds), item._uid).toBe(false);
+    }
+  });
+
+  it("skips a uniform room door in a blocked doorway but adds its walls (S7-09)", () => {
+    // Strategy door slab: room x1820 + 134, south wall y40+280-8=312,
+    // 40x8. This blocker covers the slab but neither south wall
+    // segment (west ends x1934, east starts x2014).
+    const blocker: FurnitureItem = {
+      _uid: "custom-door-blocker",
+      id: "custom-door-blocker",
+      type: "bookshelf",
+      x: 1950,
+      y: 310,
+      w: 50,
+      h: 30,
+    };
+    const result = ensureOfficeUniformRooms([blocker]);
+    expect(result[0]).toBe(blocker);
+    expect(result.some((i) => i._uid === "room-strategy-door")).toBe(false);
+    // South wall segments either side of the gap are still added.
+    expect(result.some((i) => i._uid === "room-strategy-wall-2")).toBe(true);
+    expect(result.some((i) => i._uid === "room-strategy-wall-3")).toBe(true);
+    // Other rooms' doors are unaffected.
+    expect(result.some((i) => i._uid === "room-agents-door")).toBe(true);
+  });
+
+  it("skips a uniform room door when an adjacent wall segment is skipped (S7-09)", () => {
+    // Blocker overlaps only the strategy south-west wall segment
+    // (x1820,y312,114x8), not the door slab (x1954,y312,40x8).
+    const blocker: FurnitureItem = {
+      _uid: "custom-wall-blocker",
+      id: "custom-wall-blocker",
+      type: "bookshelf",
+      x: 1850,
+      y: 310,
+      w: 50,
+      h: 13,
+    };
+    const result = ensureOfficeUniformRooms([blocker]);
+    expect(result.some((i) => i._uid === "room-strategy-wall-2")).toBe(false);
+    expect(result.some((i) => i._uid === "room-strategy-door")).toBe(false);
+    expect(result.some((i) => i._uid === "room-strategy-wall-3")).toBe(true);
+    expect(result.some((i) => i._uid === "room-agents-door")).toBe(true);
   });
 
   it("builds walled rooms with doors, keeps new items in LOCAL bounds, lead desks overlap nothing pre-existing", () => {
     const { base, layout } = buildRoomLayout();
-    for (const dept of OFFICE_DEPARTMENTS.filter(
-      (entry) => entry.id !== "verification",
-    )) {
+    for (const dept of OFFICE_DEPARTMENTS) {
       const walls = layout.filter(
         (item) =>
           item.type === "wall" &&
@@ -808,6 +877,11 @@ describe("department rooms in furnitureDefaults", () => {
         ),
         dept.id,
       ).toBe(true);
+      // South door gap +114..+194 (aisle-aligned; see template test).
+      const door = mustByUid(layout, dept.roomId + "-door");
+      const rect = DEPARTMENT_ROOM_RECTS[dept.id];
+      expect(door.x - rect.x, dept.id).toBe(134);
+      expect(door.y, dept.id).toBe(rect.y + rect.h - 8);
     }
     expect(
       layout.filter(
@@ -815,9 +889,9 @@ describe("department rooms in furnitureDefaults", () => {
           item.type === "wall" && item._uid.startsWith("coo-office-wall-"),
       ).length,
     ).toBeGreaterThan(0);
-    // Verification room is the existing QA lab: its outer walls remain.
+    // West QA lab facility remains (qa_terminal/test_bench untouched).
     expect(
-      layout.some((item) => item.type === "wall" && item.x === QA_LAB_END_X),
+      layout.some((i) => i.type === "qa_terminal" && i.x === 1374 && i.y === 92),
     ).toBe(true);
 
     const baseUids = new Set(base.map((item) => item._uid));
@@ -835,10 +909,6 @@ describe("department rooms in furnitureDefaults", () => {
       );
     }
 
-    const overlaps = (
-      a: { x: number; y: number; w: number; h: number },
-      b: { x: number; y: number; w: number; h: number },
-    ) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
     const leadIds = [
       ...OFFICE_DEPARTMENTS.map((dept) => dept.leadDeskId),
       COO_OFFICE.deskId,
@@ -851,12 +921,20 @@ describe("department rooms in furnitureDefaults", () => {
         );
       }
     }
+    // Fresh defaults: the uniform ensure removes nothing pre-existing
+    // (art room west and QA lab items all survive).
+    for (const item of base) {
+      expect(layout.some((i) => i._uid === item._uid), item._uid).toBe(true);
+    }
+    expect(layout.some((i) => i.type === "easel")).toBe(true);
   });
 
-  it("room ensures are idempotent and flag-gated (deletions stay deleted)", () => {
+  it("room ensures are idempotent and v3 flag-gated (deletions stay deleted)", () => {
     const { layout } = buildRoomLayout();
-    const again = ensureOfficeCooOffice(
-      ensureOfficeVerificationLeadDesk(ensureOfficeDepartmentRooms(layout)),
+    const again = ensureOfficeUniformRooms(
+      ensureOfficeCooOffice(
+        ensureOfficeVerificationLeadDesk(ensureOfficeDepartmentRooms(layout)),
+      ),
     );
     expect(again).toBe(layout);
 
@@ -866,15 +944,116 @@ describe("department rooms in furnitureDefaults", () => {
         item._uid !== "coo-office-desk" &&
         item._uid !== "room-agents-wall-1",
     );
-    markDepartmentRoomsMigrationApplied();
+    markUniformRoomsMigrationApplied();
     try {
-      expect(hasDepartmentRoomsMigrationApplied()).toBe(true);
+      expect(hasUniformRoomsMigrationApplied()).toBe(true);
+      expect(ensureOfficeUniformRooms(stripped)).toBe(stripped);
       expect(ensureOfficeDepartmentRooms(stripped)).toBe(stripped);
       expect(ensureOfficeVerificationLeadDesk(stripped)).toBe(stripped);
       expect(ensureOfficeCooOffice(stripped)).toBe(stripped);
       expect(
         stripped.some((item) => item._uid === "dept-agents-lead-desk"),
       ).toBe(false);
+    } finally {
+      try {
+        localStorage.removeItem(DEPARTMENT_UNIFORM_ROOMS_MIGRATION_KEY);
+      } catch {
+        // jsdom storage unavailable; nothing leaked to clean up.
+      }
+    }
+    expect(hasUniformRoomsMigrationApplied()).toBe(false);
+  });
+
+  it("migration v3 signature-relocates previous desks, removes Sprint 6 rooms, keeps user-moved desks", () => {
+    expect(DEPARTMENT_UNIFORM_ROOMS_MIGRATION_KEY).toBe(
+      "hermes-office-uniform-rooms-migration-v1",
+    );
+    const desk = (uid: string, x: number, y: number, extra?: Partial<FurnitureItem>): FurnitureItem => ({
+      _uid: uid,
+      id: uid,
+      type: "desk_cubicle",
+      x,
+      y,
+      ...extra,
+    });
+    const oldLayout: FurnitureItem[] = [
+      // Sprint 4 originals / v1 coords.
+      desk("dept-strategy-desk-1", 225, 185),
+      desk("dept-experience-desk-1", 110, 425),
+      desk("dept-agents-desk-1", 560, 165),
+      desk("dept-architecture-desk-1", 600, 620),
+      // Sprint 5 east coords.
+      desk("dept-agents-desk-2", 2060, 165),
+      desk("dept-architecture-desk-2", 2070, 590),
+      // Sprint 4 verification column coords.
+      desk("dept-verification-desk-1", 1420, 150),
+      // User-moved (off by one from known coord): must stay put.
+      desk("dept-verification-desk-2", 1421, 250),
+      // Sprint 6 lead/COO coords.
+      desk("dept-strategy-lead-desk", 330, 118),
+      desk("dept-experience-lead-desk", 590, 425),
+      desk("dept-agents-lead-desk", 2088, 308),
+      desk("dept-architecture-lead-desk", 2088, 503),
+      desk("dept-verification-lead-desk", 1366, 613),
+      desk("coo-office-desk", 883, 213, { w: 130, h: 55 }),
+      // Sprint 6 room items (exact seed signatures) to be removed.
+      { _uid: "room-strategy-wall-1", id: "room-strategy-wall-1", type: "wall", x: 185, y: 100, w: 295, h: 8 },
+      { _uid: "room-verification-shelf", id: "room-verification-shelf", type: "bookshelf", x: 1476, y: 125, w: 50, h: 60 },
+      { _uid: "coo-office-wall-1", id: "coo-office-wall-1", type: "wall", x: 875, y: 205, w: 170, h: 8 },
+      { _uid: "room-agents-plant", id: "room-agents-plant", type: "plant", x: 2168, y: 133 },
+    ];
+    const result = ensureOfficeUniformRooms(oldLayout);
+    const at = (uid: string) => {
+      const item = mustByUid(result, uid);
+      return { x: item.x, y: item.y };
+    };
+    // Relocated to uniform template coords (origin + offset).
+    expect(at("dept-strategy-desk-1")).toEqual({ x: 1844, y: 150 });
+    expect(at("dept-experience-desk-1")).toEqual({ x: 2264, y: 150 });
+    expect(at("dept-agents-desk-1")).toEqual({ x: 2684, y: 150 });
+    expect(at("dept-agents-desk-2")).toEqual({ x: 2826, y: 150 });
+    expect(at("dept-architecture-desk-1")).toEqual({ x: 1844, y: 510 });
+    expect(at("dept-architecture-desk-2")).toEqual({ x: 1986, y: 510 });
+    expect(at("dept-verification-desk-1")).toEqual({ x: 2684, y: 510 });
+    expect(at("dept-strategy-lead-desk")).toEqual({ x: 1844, y: 60 });
+    expect(at("dept-experience-lead-desk")).toEqual({ x: 2264, y: 60 });
+    expect(at("dept-agents-lead-desk")).toEqual({ x: 2684, y: 60 });
+    expect(at("dept-architecture-lead-desk")).toEqual({ x: 1844, y: 420 });
+    expect(at("dept-verification-lead-desk")).toEqual({ x: 2684, y: 420 });
+    expect(at("coo-office-desk")).toEqual({ x: 2264, y: 420 });
+    expect(mustByUid(result, "coo-office-desk")).toMatchObject({ w: 130, h: 55 });
+    // User-moved desk untouched.
+    expect(at("dept-verification-desk-2")).toEqual({ x: 1421, y: 250 });
+    // Sprint 6 items gone (nothing left at their coords/signature uids
+    // except the new uniform items at different coords).
+    expect(result.some((i) => i.type === "wall" && i.x === 185 && i.y === 100)).toBe(false);
+    expect(result.some((i) => i.type === "wall" && i.x === 875 && i.y === 205)).toBe(false);
+    expect(result.some((i) => i.x === 1476 && i.y === 125)).toBe(false);
+    expect(result.some((i) => i.type === "plant" && i.x === 2168 && i.y === 133)).toBe(false);
+    // Uniform items added (new strategy north wall at the uniform rect).
+    expect(
+      result.some((i) => i.type === "wall" && i.x === 1820 && i.y === 40),
+    ).toBe(true);
+    // Idempotent.
+    expect(ensureOfficeUniformRooms(result)).toBe(result);
+  });
+
+  it("migration v3 removal happens regardless of the old v1 rooms flag", () => {
+    const sprint6Wall: FurnitureItem = {
+      _uid: "room-strategy-wall-1",
+      id: "room-strategy-wall-1",
+      type: "wall",
+      x: 185,
+      y: 100,
+      w: 295,
+      h: 8,
+    };
+    markDepartmentRoomsMigrationApplied();
+    try {
+      expect(hasDepartmentRoomsMigrationApplied()).toBe(true);
+      const result = ensureOfficeUniformRooms([sprint6Wall]);
+      expect(result.some((i) => i.x === 185 && i.y === 100)).toBe(false);
+      expect(result.some((i) => i._uid === "dept-strategy-lead-desk")).toBe(true);
     } finally {
       try {
         localStorage.removeItem(DEPARTMENT_ROOMS_MIGRATION_KEY);
@@ -885,186 +1064,100 @@ describe("department rooms in furnitureDefaults", () => {
     expect(hasDepartmentRoomsMigrationApplied()).toBe(false);
   });
 
-  it("lead desks, COO desk and all architecture/experience member desks are astar-reachable from ROAM_POINTS[0]", () => {
-    const { layout } = buildRoomLayout();
-    const grid = buildNavGrid(layout);
-    const origin = ROAM_POINTS[0];
-    const expectSeatReachable = (item: FurnitureItem, dx: number) => {
-      // Seat point mirrors getDeskLocations in navigation.ts.
-      const path = astar(origin.x, origin.y, item.x + dx, item.y - 5, grid);
-      expect(path.length, item._uid).toBeGreaterThan(0);
-    };
-    for (const dept of OFFICE_DEPARTMENTS.filter(
-      (entry) => entry.id !== "verification",
-    )) {
-      expectSeatReachable(mustByUid(layout, dept.leadDeskId), 40);
-    }
-    // COO desk seat comes from getDeskLocations (south, chair-side):
-    // cubicle type puts it in the desk pipeline, south seat in the
-    // genuine interior corridor south of the desk.
-    const cooDesk = mustByUid(layout, COO_OFFICE.deskId);
-    expect(cooDesk.type).toBe("desk_cubicle");
-    const cooIndex = layout
-      .filter((item) => item.type === "desk_cubicle")
-      .findIndex((item) => item._uid === COO_OFFICE.deskId);
-    const cooSeat = getDeskLocations(layout)[cooIndex];
-    expect(cooSeat).toEqual({ x: 948, y: 285 });
-    expect(
-      astar(origin.x, origin.y, cooSeat.x, cooSeat.y, grid).length,
-      COO_OFFICE.deskId,
-    ).toBeGreaterThan(0);
-    // Strategy member seat: desk-2 (desks 1/3 first-free cells are
-    // sealed by the pre-existing meeting-table nav pad).
-    expectSeatReachable(mustByUid(layout, "dept-strategy-desk-2"), 40);
-    expectSeatReachable(mustByUid(layout, "dept-agents-desk-1"), 40);
-    // All architecture and experience member seats (strict):
-    for (const deskId of OFFICE_DEPARTMENT_DESK_IDS.architecture) {
-      expectSeatReachable(mustByUid(layout, deskId), 40);
-    }
-    for (const deskId of OFFICE_DEPARTMENT_DESK_IDS.experience) {
-      expectSeatReachable(mustByUid(layout, deskId), 40);
-    }
-    // Verification lead desk: reachable from inside the QA lab, and
-    // from ROAM_POINTS[0] via the QA east-wall corridor (strict BFS
-    // over the defaults grid asserted in the desk-clusters suite).
-    const verificationLead = mustByUid(layout, "dept-verification-lead-desk");
-    const interiorPath = astar(
-      1420,
-      590,
-      verificationLead.x + 40,
-      verificationLead.y - 5,
-      grid,
-    );
-    expect(interiorPath.length, verificationLead._uid).toBeGreaterThan(0);
-  });
-
-  it("architecture, experience and COO interiors are BFS-reachable through their doors (strict, no snapped seats)", () => {
+  it("all lead/member/COO seats are strict-BFS and astar reachable from ROAM_POINTS[0]", () => {
     const { layout } = buildRoomLayout();
     const grid = buildNavGrid(layout);
     const cols = Math.ceil(CANVAS_W / 25);
     const rows = Math.ceil(CANVAS_H / 25);
+    const cellIndex = (c: number, r: number) => r * cols + c;
+    // Strict 4-direction flood fill from ROAM_POINTS[0] (Sprint 6 pattern).
     const seen = new Uint8Array(cols * rows);
     const stack: Array<[number, number]> = [
       [Math.floor(ROAM_POINTS[0].x / 25), Math.floor(ROAM_POINTS[0].y / 25)],
     ];
     while (stack.length > 0) {
       const [c, r] = stack.pop() as [number, number];
-      const idx = r * cols + c;
+      const idx = cellIndex(c, r);
       if (seen[idx] || grid[idx]) continue;
       seen[idx] = 1;
       for (const [dc, dr] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
         const nc = c + dc;
         const nr = r + dr;
-        if (nc >= 0 && nr >= 0 && nc < cols && nr < rows && !seen[nr * cols + nc]) {
+        if (nc >= 0 && nr >= 0 && nc < cols && nr < rows && !seen[cellIndex(nc, nr)]) {
           stack.push([nc, nr]);
         }
       }
     }
-    const expectCellSeen = (c: number, r: number, label: string) => {
-      expect(grid[r * cols + c], label + " blocked").toBe(0);
-      expect(seen[r * cols + c], label).toBe(1);
-    };
-    // Architecture: north door passage col79 rows19-20 into the
-    // north seat corridor cols78-82 rows21-22 (no shelf sealing it).
-    expectCellSeen(79, 19, "architecture door passage");
-    expectCellSeen(79, 21, "architecture seat corridor");
-    expectCellSeen(78, 22, "architecture seat corridor west");
-    expectCellSeen(82, 22, "architecture seat corridor east");
-    // Experience: east door row16 into the seat corridor row16
-    // (cols4-26) north of the moved cluster row y425.
-    expectCellSeen(28, 16, "experience door pocket");
-    expectCellSeen(25, 16, "experience lead seat row");
-    expectCellSeen(10, 16, "experience seat corridor");
-    expectCellSeen(5, 16, "experience seat corridor west");
-    // COO: south door passage col37 rows12-13 into corridor row11
-    // south of the flush-north desk (chair-side seat cell 37,11).
-    expectCellSeen(37, 12, "coo door passage");
-    expectCellSeen(37, 11, "coo interior corridor");
-  });
-
-  it("strategy room strips art-room items inside its rect; new walls/accessories only cross allowlisted defaults", () => {
-    const { base, layout } = buildRoomLayout();
-    // Art items intersecting the strategy rect are gone from the
-    // ensured layout (north art wall strip + plant at 280,60 remain).
-    expect(layout.some((i) => i.type === "easel")).toBe(false);
-    expect(
-      layout.some((i) => i.type === "wall" && i.x === 260 && i.y === 40 && i.w === 8),
-    ).toBe(false);
-    expect(
-      layout.some((i) => i.type === "door" && i.x === 420 && i.y === 150),
-    ).toBe(false);
-    expect(
-      layout.some((i) => i.type === "wall" && i.x === 260 && i.y === 40 && i.h === 8),
-    ).toBe(true);
-    const overlaps = (
-      a: { x: number; y: number; w: number; h: number },
-      b: { x: number; y: number; w: number; h: number },
-    ) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
-    // Allowlist: pre-existing furniture the strategy cluster already
-    // overlaps in defaults (meeting table/chairs, desk row tops) plus
-    // art items stripped above (probe against defaults, by type@x,y).
-    const allowedHits = new Set([
-      "round_table@50,50",
-      "chair@200,90",
-      "chair@180,170",
-      "lamp@430,100",
-      "trash@170,290",
-      "desk_cubicle@100,300",
-      "desk_cubicle@300,300",
-      "wall@260,40",
-      "wall@430,40",
-      "easel@278,84",
-      "door@420,150",
-    ]);
-    const strategyItems = layout.filter(
-      (i) =>
-        (i.type === "wall" && i._uid.startsWith("room-strategy-wall-")) ||
-        i._uid.startsWith("room-strategy-chair") ||
-        i._uid.startsWith("room-strategy-plant") ||
-        i._uid.startsWith("room-strategy-lamp") ||
-        i._uid.startsWith("room-strategy-monitor"),
-    );
-    expect(strategyItems.length).toBeGreaterThan(0);
-    for (const item of strategyItems) {
-      const bounds = getItemBounds(item);
-      for (const existing of base) {
-        if (!overlaps(bounds, getItemBounds(existing))) continue;
-        const key = existing.type + "@" + existing.x + "," + existing.y;
-        expect(allowedHits.has(key), item._uid + " x " + key).toBe(true);
+    expect(grid[cellIndex(32, 8)], "ROAM origin cell free").toBe(0);
+    // First-free seat cell mirrors astar's findFree endpoint snap.
+    const firstFreeCell = (x: number, y: number) => {
+      const c0 = Math.floor(x / 25);
+      const r0 = Math.floor(y / 25);
+      if (!grid[cellIndex(c0, r0)]) return { c: c0, r: r0 };
+      for (let dist = 1; dist < 10; dist += 1) {
+        for (let ro = -dist; ro <= dist; ro += 1) {
+          for (let co = -dist; co <= dist; co += 1) {
+            if (Math.abs(ro) !== dist && Math.abs(co) !== dist) continue;
+            const c = c0 + co;
+            const r = r0 + ro;
+            if (c < 0 || r < 0 || c >= cols || r >= rows) continue;
+            if (!grid[cellIndex(c, r)]) return { c, r };
+          }
+        }
       }
+      return null;
+    };
+    const deskItems = layout.filter((i) => i.type === "desk_cubicle");
+    const deskSeats = getDeskLocations(layout);
+    const seatByUid = new Map(
+      deskItems.map((item, index) => [item._uid, deskSeats[index]]),
+    );
+    const uids = [
+      ...OFFICE_DEPARTMENTS.flatMap((dept) => [
+        dept.leadDeskId,
+        ...OFFICE_DEPARTMENT_DESK_IDS[dept.id],
+      ]),
+      COO_OFFICE.deskId,
+    ];
+    expect(uids).toHaveLength(26);
+    for (const uid of uids) {
+      const seat = seatByUid.get(uid);
+      if (!seat) throw new Error("missing seat for " + uid);
+      const ff = firstFreeCell(seat.x, seat.y);
+      if (!ff) throw new Error("no free cell near seat for " + uid);
+      expect(seen[cellIndex(ff.c, ff.r)], uid + " first-free seat cell").toBe(1);
+      expect(
+        astar(ROAM_POINTS[0].x, ROAM_POINTS[0].y, seat.x, seat.y, grid).length,
+        uid + " astar cross-check",
+      ).toBeGreaterThan(0);
     }
-    // Lead chair is inside the room (east of the lead desk).
-    const chair = mustByUid(layout, "room-strategy-chair");
-    expect(
-      boundsInsideRect(DEPARTMENT_ROOM_RECTS.strategy, getItemBounds(chair)),
-    ).toBe(true);
   });
 
-  it("rooms migration flag is namespace-scoped: hermes deletions stay deleted, default namespace re-adds", () => {
+  it("uniform rooms flag is namespace-scoped: hermes deletions stay deleted, default namespace re-adds", () => {
     const { layout } = buildRoomLayout();
     const stripped = layout.filter(
       (item) => item._uid !== "dept-agents-lead-desk",
     );
-    markDepartmentRoomsMigrationApplied("hermes");
+    markUniformRoomsMigrationApplied("hermes");
     try {
-      expect(hasDepartmentRoomsMigrationApplied("hermes")).toBe(true);
-      expect(hasDepartmentRoomsMigrationApplied()).toBe(false);
-      expect(ensureOfficeDepartmentRooms(stripped, "hermes")).toBe(stripped);
+      expect(hasUniformRoomsMigrationApplied("hermes")).toBe(true);
+      expect(hasUniformRoomsMigrationApplied()).toBe(false);
+      expect(ensureOfficeUniformRooms(stripped, "hermes")).toBe(stripped);
       expect(
-        ensureOfficeDepartmentRooms(stripped).some(
+        ensureOfficeUniformRooms(stripped).some(
           (item) => item._uid === "dept-agents-lead-desk",
         ),
       ).toBe(true);
     } finally {
       try {
         localStorage.removeItem(
-          DEPARTMENT_ROOMS_MIGRATION_KEY + ":hermes",
+          DEPARTMENT_UNIFORM_ROOMS_MIGRATION_KEY + ":hermes",
         );
       } catch {
         // jsdom storage unavailable; nothing leaked to clean up.
       }
     }
-    expect(hasDepartmentRoomsMigrationApplied("hermes")).toBe(false);
+    expect(hasUniformRoomsMigrationApplied("hermes")).toBe(false);
   });
 
   it("OfficeScreen seating prefers dept lead desk and COO desk (source guards)", () => {
@@ -1096,7 +1189,7 @@ describe("department rooms in furnitureDefaults", () => {
     );
   });
 
-  it("starter schema map has a capacity-1 COO office zone", () => {
+  it("starter schema map has uniform department zones and a capacity-1 COO office zone", () => {
     const map = createStarterOfficeMap({
       workspaceId: "ws",
       officeVersionId: "v1",
@@ -1107,5 +1200,42 @@ describe("department rooms in furnitureDefaults", () => {
     expect(zone).toBeDefined();
     expect(zone?.capacity).toBe(1);
     expect(zone?.name).toContain("COO (Orchestrator)");
+    expect(zone?.shape.points).toEqual([
+      { x: 2240, y: 400 },
+      { x: 2600, y: 400 },
+      { x: 2600, y: 680 },
+      { x: 2240, y: 680 },
+    ]);
+    const verificationZone = map.zones.find(
+      (entry) => entry.id === "zone_dept_verification",
+    );
+    expect(verificationZone?.shape.points).toEqual([
+      { x: 2660, y: 400 },
+      { x: 3020, y: 400 },
+      { x: 3020, y: 680 },
+      { x: 2660, y: 680 },
+    ]);
+  });
+
+  it("all starter zones are within the builder fallback canvas (S7-01, S7-02)", () => {
+    const map = createStarterOfficeMap({
+      workspaceId: "ws",
+      officeVersionId: "v1",
+      width: LOCAL_OFFICE_CANVAS_WIDTH,
+      height: LOCAL_OFFICE_CANVAS_HEIGHT,
+    });
+    expect(map.canvas.width).toBe(3600);
+    expect(map.canvas.height).toBe(720);
+    // S7-01: every starter zone (not only department zones) fits the
+    // 3600x720 canvas; desk/lounge zones previously ended at y780.
+    expect(map.zones).toHaveLength(12);
+    for (const zone of map.zones) {
+      for (const point of zone.shape.points) {
+        expect(point.x, zone.id + " x").toBeGreaterThanOrEqual(0);
+        expect(point.x, zone.id + " x").toBeLessThanOrEqual(map.canvas.width);
+        expect(point.y, zone.id + " y").toBeGreaterThanOrEqual(0);
+        expect(point.y, zone.id + " y").toBeLessThanOrEqual(map.canvas.height);
+      }
+    }
   });
 });

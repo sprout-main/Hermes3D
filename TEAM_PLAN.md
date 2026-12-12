@@ -128,3 +128,16 @@ Ask the main thread e.g.: "Have verification/code-reviewer review the agents dep
 - True live-layout desk universe for custom layouts; persisted-layout QA corridor applies to fresh/legacy layouts (current-signature layouts keep sealed walls).
 - Chat-text delegation gateway-side gating; canReview enforcement surface.
 - 2D standup speaker-flow parity beyond board enablement.
+
+## Sprint 7 + 7.5 (completed 2026-12-12)
+
+- Uniform equal department rooms: one 360x280 template (lead desk NW, member 2x2, shelf/plant/lamp, south door) for all five departments in an east quarter (CANVAS_W 3600), COO office same shell south-center; Pixel HQ 92 cols with uniform 12x11 east rooms.
+- Names: every demo agent is FirstName (Title) - Avery (COO), Mika (Lead Architect), Theo (Agents Lead), Sana (Strategy Lead), Lena (Experience Lead), Omar (Verification Lead), Ivy (Researcher), Rune (Builder); ids unchanged.
+- Auto-roles: withDemoAgentProfiles synthesizes hierarchy profiles for all 8 demo agents (explicit profiles win); AgentEditorModal initializes role/team/reports-to from suggestedDemoProfile when no explicit profile, resyncs when explicit profile arrives late.
+- Lead-set spawn characteristics: spawn packet carries roleClass/title/characteristics chosen by the department lead in the Agents-page packet form (lead-class spawns restricted to owner/executive); applied as hierarchy profile + best-effort title on create, delivered to the spawned agent by chat. Submit recheck runs before gateway create.
+
+### Remaining follow-ups (Sprint 8 candidates)
+- Full builder furniture/layout port into /office + PixelOffice2D department seating assignment (pixel rooms map-level).
+- True live-layout desk universe for custom layouts; persisted QA corridor fresh/legacy only.
+- Chat-text delegation gateway-side gating; canReview enforcement surface.
+- Seat snap exemptions (14 seats snap 3-4 cells) - furniture spacing tightening.

@@ -75,7 +75,7 @@ export const OFFICE_DEPARTMENTS: readonly OfficeDepartment[] = [
     charter: "QA gate and compliance",
     color: "#22c55e",
     placeId: "qa_lab",
-    roomId: "qa-lab",
+    roomId: "room-verification",
     leadDeskId: "dept-verification-lead-desk",
   },
 ];
@@ -173,18 +173,70 @@ export function guidelinesForRole(
 const DEMO_LEAD_PREFIX = "demo-lead-";
 const DEMO_ORCHESTRATOR_ID = "demo-orchestrator";
 
+/** Suggested hierarchy profile draft for a known demo-gateway agent id. */
+export interface DemoAgentProfileDraft {
+  role: OfficeHierarchyRole;
+  teamId: DepartmentId | null;
+  departmentId: DepartmentId | null;
+  reportsToAgentId: string | null;
+}
+
+export type DemoProfileDraft = DemoAgentProfileDraft;
+
 /**
- * Demo department-lead synthesis (for demo-gateway consumers, CR4-05/06):
- * clones `state`, and for each agentId in `agentIds` matching
- * `demo-lead-<validDepartment>` that has NO explicit profile, synthesizes
- * a manager profile reporting to "demo-orchestrator" in that department.
- * Then, for each department team (team id === department id) with an empty
+ * Profile draft for a known demo roster id, or null for non-demo ids
+ * (including `demo-lead-<invalidDepartment>`). Used by AgentEditorModal
+ * suggestions and by withDemoAgentProfiles synthesis.
+ */
+export function suggestedDemoProfile(
+  agentId: string,
+): DemoAgentProfileDraft | null {
+  const id = coerceAgentId(agentId);
+  if (!id) return null;
+  if (id === DEMO_ORCHESTRATOR_ID) {
+    return { role: "executive", teamId: null, departmentId: null, reportsToAgentId: null };
+  }
+  if (id === "demo-researcher") {
+    return {
+      role: "member",
+      teamId: "strategy",
+      departmentId: "strategy",
+      reportsToAgentId: "demo-lead-strategy",
+    };
+  }
+  if (id === "demo-builder") {
+    return {
+      role: "member",
+      teamId: "experience",
+      departmentId: "experience",
+      reportsToAgentId: "demo-lead-experience",
+    };
+  }
+  if (id.startsWith(DEMO_LEAD_PREFIX)) {
+    const departmentId = id.slice(DEMO_LEAD_PREFIX.length);
+    if (!isDepartmentId(departmentId)) return null;
+    return {
+      role: "manager",
+      teamId: departmentId,
+      departmentId,
+      reportsToAgentId: DEMO_ORCHESTRATOR_ID,
+    };
+  }
+  return null;
+}
+
+/**
+ * Demo agent synthesis (for demo-gateway consumers): clones `state`, and
+ * for each known demo roster id in `agentIds` (demo-orchestrator, the five
+ * demo-lead-<department> leads, demo-researcher, demo-builder) that has NO
+ * explicit profile, synthesizes the suggestedDemoProfile draft. Then, for
+ * each department team (team id === department id) with an empty
  * leadAgentId, sets leadAgentId to `demo-lead-<dept>` when that agent was
  * present in `agentIds` and its synthesized/existing profile resolves to
  * that department. Returns a normalized state. No synthesis for non-demo
  * ids, and the input state is never mutated.
  */
-export function withDemoDepartmentLeadProfiles(
+export function withDemoAgentProfiles(
   state: OfficeHierarchyState,
   agentIds: readonly string[],
 ): OfficeHierarchyState {
@@ -202,14 +254,13 @@ export function withDemoDepartmentLeadProfiles(
   }));
 
   for (const id of presentIds) {
-    if (!id.startsWith(DEMO_LEAD_PREFIX)) continue;
-    const departmentId = id.slice(DEMO_LEAD_PREFIX.length);
-    if (!isDepartmentId(departmentId)) continue;
+    const draft = suggestedDemoProfile(id);
+    if (!draft) continue;
     if (byAgentId[id]) continue;
-    byAgentId[id] = profileForRole(id, "manager", {
-      departmentId,
-      teamId: departmentId,
-      reportsToAgentId: DEMO_ORCHESTRATOR_ID,
+    byAgentId[id] = profileForRole(id, draft.role, {
+      departmentId: draft.departmentId,
+      teamId: draft.teamId,
+      reportsToAgentId: draft.reportsToAgentId,
     });
   }
 
@@ -234,6 +285,18 @@ export function withDemoDepartmentLeadProfiles(
     byAgentId: normalizedTeamsSource.byAgentId,
     teams: nextTeams,
   });
+}
+
+/**
+ * @deprecated Use withDemoAgentProfiles, which also synthesizes the
+ * orchestrator, researcher, and builder demo profiles. Retained as an
+ * alias so existing callers are unchanged.
+ */
+export function withDemoDepartmentLeadProfiles(
+  state: OfficeHierarchyState,
+  agentIds: readonly string[],
+): OfficeHierarchyState {
+  return withDemoAgentProfiles(state, agentIds);
 }
 
 export interface DepartmentRosterMember {

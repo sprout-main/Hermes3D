@@ -51,7 +51,7 @@ describe("AgentsPageScreen spawn lifecycle guards (CR4-17)", () => {
       "handleCreateAgentSubmit must recheck canLeadSpawn for the pending packet department",
     ).not.toBeNull();
     const profileIndex = block.indexOf(
-      "profileForRole(created.id, packet.profile.role",
+      "profileForRole(created.id, packet.roleClass",
     );
     expect(profileIndex).toBeGreaterThan(-1);
     expect(block.indexOf("canLeadSpawn(")).toBeLessThan(profileIndex);

@@ -12,6 +12,8 @@ export const DEPARTMENT_AREAS_MIGRATION_KEY =
   "hermes-office-department-areas-migration-v2";
 export const DEPARTMENT_ROOMS_MIGRATION_KEY =
   "hermes-office-department-rooms-migration-v1";
+export const DEPARTMENT_UNIFORM_ROOMS_MIGRATION_KEY =
+  "hermes-office-uniform-rooms-migration-v1";
 export const ROTATION_STEP_DEG = 15;
 export const WALL_THICKNESS = 8;
 export const DOOR_THICKNESS = 8;
@@ -26,7 +28,7 @@ export const BUMP_FREEZE_MS = 1500;
 export const BUMP_RECOVERY_MS = 1200;
 export const AGENT_RADIUS = 20;
 export const SEPARATION_STRENGTH = 3;
-export const CANVAS_W = 2400;
+export const CANVAS_W = 3600;
 export const CANVAS_H = 1800;
 export const EAST_WING_START_X = 1092;
 export const EAST_WING_SIDE_MARGIN = 34;
@@ -47,7 +49,7 @@ export const WORLD_H = CANVAS_H * SCALE;
 export const PING_PONG_SESSION_MS = 60_000;
 export const PING_PONG_APPROACH_SPEED = WALK_SPEED * 1.8;
 // Conversations are timeboxed by the speech window, so distant participants
-// hurry over. The floor is 2400 units across: at 2.2x an agent on the far side
+// hurry over. The floor is 3600 units across: at 2.2x an agent on the far side
 // was still walking a minute after the group chat it was answering.
 export const CONVERSATION_APPROACH_SPEED = WALK_SPEED * 4.5;
 export const PING_PONG_BALL_RADIUS = 0.055;

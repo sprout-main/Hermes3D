@@ -9,8 +9,8 @@ export default function OfficeBuilderPage() {
   const fallback = createStarterOfficeMap({
     workspaceId: WORKSPACE_ID,
     officeVersionId: "builder-draft",
-    width: 1600,
-    height: 900,
+    width: 3600,
+    height: 720,
   });
   const map = normalizeOfficeMap(getPublishedOfficeMap(WORKSPACE_ID), fallback);
   return (
