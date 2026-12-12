@@ -615,4 +615,100 @@ describe("AgentChatPanel controls", () => {
     fireEvent.keyDown(textarea, { key: "Enter", code: "Enter" });
     expect(onSend).toHaveBeenCalledWith("draft text", []);
   });
+
+  it("offers exactly the selected model's reasoning variants, including max", () => {
+    const onThinkingChange = vi.fn();
+    render(
+      createElement(AgentChatPanel, {
+        agent: { ...createAgent(), model: "opencode/eff-model", thinkingLevel: "max" },
+        isSelected: true,
+        canSend: true,
+        models: [
+          {
+            provider: "opencode",
+            id: "eff-model",
+            name: "Eff Model",
+            reasoning: true,
+            variants: ["low", "high", "max"],
+          },
+        ],
+        stopBusy: false,
+        onLoadMoreHistory: vi.fn(),
+        onThinkingChange,
+        onModelChange: vi.fn(),
+        onDraftChange: vi.fn(),
+        onSend: vi.fn(),
+        onStopRun: vi.fn(),
+        onAvatarShuffle: vi.fn(),
+      })
+    );
+    const select = screen.getByLabelText("Thinking") as HTMLSelectElement;
+    expect([...select.options].map((o) => o.value)).toEqual(["", "low", "high", "max"]);
+    expect([...select.options].map((o) => o.textContent)).toEqual([
+      "Default",
+      "Low",
+      "High",
+      "Max",
+    ]);
+    expect(select.value).toBe("max");
+    fireEvent.change(select, { target: { value: "low" } });
+    expect(onThinkingChange).toHaveBeenCalledWith("low");
+  });
+
+  it("hides the reasoning selector for a model with no variants", () => {
+    render(
+      createElement(AgentChatPanel, {
+        agent: { ...createAgent(), model: "opencode/plain-model", thinkingLevel: "high" },
+        isSelected: true,
+        canSend: true,
+        models: [
+          {
+            provider: "opencode",
+            id: "plain-model",
+            name: "Plain Model",
+            reasoning: false,
+            variants: [],
+          },
+        ],
+        stopBusy: false,
+        onLoadMoreHistory: vi.fn(),
+        onThinkingChange: vi.fn(),
+        onModelChange: vi.fn(),
+        onDraftChange: vi.fn(),
+        onSend: vi.fn(),
+        onStopRun: vi.fn(),
+        onAvatarShuffle: vi.fn(),
+      })
+    );
+    expect(screen.queryByLabelText("Thinking")).not.toBeInTheDocument();
+  });
+
+  it("displays Default when the stored effort is not offered by the selected model", () => {
+    render(
+      createElement(AgentChatPanel, {
+        agent: { ...createAgent(), model: "opencode/eff-model", thinkingLevel: "xhigh" },
+        isSelected: true,
+        canSend: true,
+        models: [
+          {
+            provider: "opencode",
+            id: "eff-model",
+            name: "Eff Model",
+            reasoning: true,
+            variants: ["low", "max"],
+          },
+        ],
+        stopBusy: false,
+        onLoadMoreHistory: vi.fn(),
+        onThinkingChange: vi.fn(),
+        onModelChange: vi.fn(),
+        onDraftChange: vi.fn(),
+        onSend: vi.fn(),
+        onStopRun: vi.fn(),
+        onAvatarShuffle: vi.fn(),
+      })
+    );
+    const select = screen.getByLabelText("Thinking") as HTMLSelectElement;
+    expect(select.value).toBe("");
+  });
 });

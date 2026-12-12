@@ -250,7 +250,8 @@ with the session-registry pattern (atomic temp+rename, corrupt quarantine).
   `resolved` reflects only the model actually applied). In `chat.send`,
   an unresolvable UI-selected model instead proceeds with the OpenCode
   server default and claims no resolved model. `thinkingLevel`
-  is stored office-side only (no OpenCode equivalent probed).
+  maps to the model's OpenCode reasoning variant (see Sprint 10 notes
+  below; supersedes the earlier office-side-only note).
   `sessions.preview`/`chat.history` propagate upstream errors as
   `resErr` (demo error shape) instead of masking them as empty, and
   `sessions.reset` propagates an upstream DELETE failure as an error
@@ -316,3 +317,41 @@ except Studio's own settings.
   persistence with signal flush and corrupt-file quarantine, a 256 KiB
   `agents.files.set` cap, a 60k profile-prompt budget, and stat-gated
   `read_file` truncation.
+
+## Sprint 10 notes: reasoning efforts + latency (2026-12-12)
+
+- Per-model efforts: OpenCode models carry `variants` (ids whose
+  `settings.reasoningEffort` is set - e.g. muse-ember offers
+  minimal/low/medium/high/xhigh/max, hy4-flash offers none/high, and
+  big-pickle/flint/iceman/mimo offer none). The adapter extracts those
+  ids in `fetchOpenCodeModels` (`variantIdsForModel`) and forwards
+  `variants[]` + `reasoning` in `models.list`. The office selector
+  offers exactly the selected model's variants (+ Default) via
+  `resolveThinkingLevelOptions`, and hides the selector entirely for
+  variant-less models; backends without variant reporting keep the
+  legacy list.
+- Applying an effort: `sessions.patch` and `chat.send` turn a stored
+  `thinkingLevel` into the model ref's `variant` only when the target
+  model actually lists it (patch rejects unlisted efforts on
+  variant-reporting models with `not_found`; variant-less catalogs stay
+  lenient and inert). An explicit empty effort clears the variant.
+- Persistence: per-session model/thinking settings now persist
+  atomically to `~/.hermes/opencode-adapter-session-settings.json`
+  (override `OPENCODE_ADAPTER_SESSION_SETTINGS_FILE`, corrupt-file
+  quarantine like the other stores) and ride along in `sessions.list` /
+  `sessions.preview` as `thinkingLevel`, so selections survive adapter
+  restarts. The registry entry also records the last applied
+  `modelSignature`, so unchanged model/variant is not re-POSTed per send.
+- Latency: the agent directory and model catalog are TTL-cached (60s,
+  in-flight deduped) instead of refetched per call - hydration fans out
+  to 15 concurrent `sessions.list` calls and the full catalog is
+  ~650KB. `chat.send` snapshot/final transcript fetches use
+  `?limit=50` (newest messages) instead of the whole history;
+  `chat.history`/`sessions.preview` still fetch in full. Replies
+  remain sync-then-emit (no SSE streaming translation yet), so text
+  still arrives in one delta at generation end.
+- Rust Anything (`erkamyaman/rust-anything`) `analyze` was run for the
+  delay question: the `server/` unit is readiness 0 / bridgeable 0
+  (async I/O), and measured costs are round trips to the local OpenCode
+  server plus model generation time - not JS CPU - so no Rust port was
+  made; the caching/bounding fixes above address the actual hot spots.

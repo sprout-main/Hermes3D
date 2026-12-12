@@ -7,6 +7,7 @@ import path from "path";
 type Internals = {
   ocFetch: (pathname: string, options?: Record<string, unknown>) => Promise<unknown>;
   sessionsFilePath: () => string;
+  sessionSettingsFilePath: () => string;
   agentsFilePath: () => string;
   configFilePath: () => string;
   customAgentWorkspace: (officeId: string) => string;
@@ -126,6 +127,7 @@ const agentListBody = {
 
 let tempDir: string;
 let sessionsFile: string;
+let sessionSettingsFile: string;
 let agentsFile: string;
 let configFile: string;
 let agentsDir: string;
@@ -140,6 +142,8 @@ beforeEach(() => {
   process.env.OPENCODE_ADAPTER_SETTINGS_FILE = path.join(tempDir, "settings.json");
   sessionsFile = path.join(tempDir, "sessions.json");
   process.env.OPENCODE_ADAPTER_SESSIONS_FILE = sessionsFile;
+  sessionSettingsFile = path.join(tempDir, "session-settings.json");
+  process.env.OPENCODE_ADAPTER_SESSION_SETTINGS_FILE = sessionSettingsFile;
   agentsFile = path.join(tempDir, "agents.json");
   process.env.OPENCODE_ADAPTER_AGENTS_FILE = agentsFile;
   configFile = path.join(tempDir, "adapter-config.json");
@@ -160,6 +164,7 @@ afterEach(() => {
   adapter._resetStateForTests();
   vi.restoreAllMocks();
   delete process.env.OPENCODE_ADAPTER_SESSIONS_FILE;
+  delete process.env.OPENCODE_ADAPTER_SESSION_SETTINGS_FILE;
   delete process.env.OPENCODE_ADAPTER_AGENTS_FILE;
   delete process.env.OPENCODE_ADAPTER_CONFIG_FILE;
   delete process.env.OPENCODE_ADAPTER_AGENTS_DIR;
@@ -2411,5 +2416,283 @@ describe("opencode-gateway-adapter", () => {
     } finally {
       process.env.OPENCODE_ADAPTER_AGENTS_FILE = agentsFile;
     }
+  });
+
+  it("models.list exposes per-model reasoning variants and the reasoning flag", async () => {
+    adapter._setFetchImplForTests(
+      makeFetchMock(
+        [
+          {
+            path: "/api/model",
+            body: {
+              data: [
+                {
+                  id: "eff-model",
+                  modelID: "eff-model",
+                  providerID: "opencode",
+                  name: "Eff Model",
+                  variants: [
+                    { id: "low", settings: { reasoningEffort: "low" } },
+                    { id: "max", settings: { reasoningEffort: "max" } },
+                    { id: "raw-thing", settings: {} },
+                  ],
+                },
+                { id: "plain-model", modelID: "plain-model", providerID: "opencode", name: "Plain", variants: [] },
+              ],
+            },
+          },
+        ],
+        calls
+      )
+    );
+    const response = await handleMethod("models.list", {}, "ml1", () => {});
+    const models = (response.payload as { models: Array<Record<string, unknown>> }).models;
+    const eff = models.find((m) => m.id === "eff-model");
+    expect(eff?.variants).toEqual(["low", "max"]);
+    expect(eff?.reasoning).toBe(true);
+    const plain = models.find((m) => m.id === "plain-model");
+    expect(plain?.variants).toEqual([]);
+    expect(plain?.reasoning).toBe(false);
+  });
+
+  it("sessions.patch applies reasoning effort as model variant and persists settings across restart", async () => {
+    writeRegistry({
+      "agent:build:main": {
+        officeAgentId: "build",
+        opencodeAgentId: "build",
+        opencodeSessionId: "ses_eff1",
+        updatedAt: 7,
+      },
+    });
+    adapter._setFetchImplForTests(
+      makeFetchMock(
+        [
+          { path: "/api/agent", body: agentListBody },
+          {
+            path: "/api/model",
+            body: {
+              data: [
+                {
+                  id: "eff-model",
+                  modelID: "eff-model",
+                  providerID: "opencode",
+                  name: "Eff Model",
+                  variants: [
+                    { id: "low", settings: { reasoningEffort: "low" } },
+                    { id: "max", settings: { reasoningEffort: "max" } },
+                  ],
+                },
+              ],
+            },
+          },
+          { method: "POST", path: "/api/session/ses_eff1/model", status: 204, body: undefined },
+          {
+            path: "/api/session/ses_eff1/message",
+            body: {
+              data: [
+                { id: "m2", type: "assistant", content: [{ type: "text", text: "reply" }] },
+                { id: "m1", type: "user", text: "hi" },
+              ],
+            },
+          },
+        ],
+        calls
+      )
+    );
+    const patch = await handleMethod(
+      "sessions.patch",
+      { key: "agent:build:main", model: "opencode/eff-model", thinkingLevel: "max" },
+      "eff-patch-1",
+      () => {}
+    );
+    expect(patch.ok).toBe(true);
+    let modelCalls = findCalls(calls, "POST", "/api/session/ses_eff1/model");
+    expect(modelCalls).toHaveLength(1);
+    expect((modelCalls[0]?.body as { model: Record<string, unknown> }).model).toMatchObject({
+      providerID: "opencode",
+      id: "eff-model",
+      variant: "max",
+    });
+
+    const patch2 = await handleMethod(
+      "sessions.patch",
+      { key: "agent:build:main", thinkingLevel: "low" },
+      "eff-patch-2",
+      () => {}
+    );
+    expect(patch2.ok).toBe(true);
+    modelCalls = findCalls(calls, "POST", "/api/session/ses_eff1/model");
+    expect(modelCalls).toHaveLength(2);
+    expect((modelCalls[1]?.body as { model: Record<string, unknown> }).model.variant).toBe("low");
+
+    const persisted = JSON.parse(readFileSync(sessionSettingsFile, "utf8")) as {
+      sessions: Record<string, Record<string, unknown>>;
+    };
+    expect(persisted.sessions["agent:build:main"]).toMatchObject({
+      model: "eff-model",
+      modelProvider: "opencode",
+      thinkingLevel: "low",
+    });
+
+    // Simulated adapter restart: in-memory state cleared, disk files remain.
+    adapter._resetStateForTests();
+    const list = await handleMethod("sessions.list", {}, "eff-list", () => {});
+    const sessions = (list.payload as { sessions: Array<Record<string, unknown>> }).sessions;
+    const build = sessions.find((s) => s.key === "agent:build:main");
+    expect(build).toMatchObject({ model: "eff-model", thinkingLevel: "low" });
+    const preview = await handleMethod(
+      "sessions.preview",
+      { keys: ["agent:build:main"] },
+      "eff-preview",
+      () => {}
+    );
+    const previews = (preview.payload as { previews: Array<Record<string, unknown>> }).previews;
+    expect(previews[0]?.thinkingLevel).toBe("low");
+  });
+
+  it("sessions.patch rejects a reasoning effort the selected model does not offer", async () => {
+    writeRegistry({
+      "agent:build:main": {
+        officeAgentId: "build",
+        opencodeAgentId: "build",
+        opencodeSessionId: "ses_eff2",
+        updatedAt: 7,
+      },
+    });
+    adapter._setFetchImplForTests(
+      makeFetchMock(
+        [
+          {
+            path: "/api/model",
+            body: {
+              data: [
+                {
+                  id: "eff-model",
+                  modelID: "eff-model",
+                  providerID: "opencode",
+                  name: "Eff Model",
+                  variants: [{ id: "low", settings: { reasoningEffort: "low" } }],
+                },
+              ],
+            },
+          },
+          { method: "POST", path: "/api/session/ses_eff2/model", status: 204, body: undefined },
+        ],
+        calls
+      )
+    );
+    const response = await handleMethod(
+      "sessions.patch",
+      { key: "agent:build:main", model: "opencode/eff-model", thinkingLevel: "max" },
+      "eff-reject",
+      () => {}
+    );
+    expect(response).toMatchObject({ ok: false, error: { code: "not_found" } });
+    expect(findCalls(calls, "POST", "/api/session/ses_eff2/model")).toHaveLength(0);
+  });
+
+  it("agent and model catalogs are cached within the TTL instead of refetched per call", async () => {
+    adapter._setFetchImplForTests(
+      makeFetchMock(
+        [
+          { path: "/api/agent", body: agentListBody },
+          {
+            path: "/api/model",
+            body: { data: [{ id: "some-model", modelID: "some-model", providerID: "opencode", name: "Some" }] },
+          },
+        ],
+        calls
+      )
+    );
+    await handleMethod("agents.list", {}, "cache-a1", () => {});
+    await handleMethod("agents.list", {}, "cache-a2", () => {});
+    await handleMethod("models.list", {}, "cache-m1", () => {});
+    await handleMethod("models.list", {}, "cache-m2", () => {});
+    expect(findCalls(calls, "GET", "/api/agent")).toHaveLength(1);
+    expect(findCalls(calls, "GET", "/api/model")).toHaveLength(1);
+  });
+
+  it("chat.send applies the stored effort variant on session create and bounds transcript fetches", async () => {
+    const events: Array<Record<string, unknown>> = [];
+    let messageGets = 0;
+    adapter._setFetchImplForTests(
+      makeFetchMock(
+        [
+          { path: "/api/agent", body: agentListBody },
+          {
+            path: "/api/model",
+            body: {
+              data: [
+                {
+                  id: "eff-model",
+                  modelID: "eff-model",
+                  providerID: "opencode",
+                  name: "Eff Model",
+                  variants: [{ id: "max", settings: { reasoningEffort: "max" } }],
+                },
+              ],
+            },
+          },
+          {
+            method: "POST",
+            path: "/api/session",
+            body: { data: { id: "ses_create1", agent: "build" } },
+          },
+          {
+            method: "POST",
+            path: "/api/session/ses_create1/prompt",
+            body: { data: { id: "msg_u1", type: "user" } },
+          },
+          { method: "POST", path: "/api/experimental/session/ses_create1/wait", status: 204, body: undefined },
+          {
+            path: "/api/session/ses_create1/message",
+            handler: () => {
+              messageGets += 1;
+              if (messageGets === 1) return { body: { data: [] } };
+              return {
+                body: {
+                  data: [
+                    { id: "m2", type: "assistant", content: [{ type: "text", text: "effort reply" }] },
+                    { id: "m1", type: "user", text: "hi" },
+                  ],
+                },
+              };
+            },
+          },
+        ],
+        calls
+      )
+    );
+    const patch = await handleMethod(
+      "sessions.patch",
+      { key: "agent:build:main", model: "opencode/eff-model", thinkingLevel: "max" },
+      "eff-chat-patch",
+      () => {}
+    );
+    expect(patch.ok).toBe(true);
+    const send = await handleMethod(
+      "chat.send",
+      { sessionKey: "agent:build:main", message: "hi", idempotencyKey: "run-eff1" },
+      "eff-chat-send",
+      (frame) => events.push(frame as Record<string, unknown>)
+    );
+    expect(send).toMatchObject({ ok: true });
+    await vi.waitFor(() =>
+      expect(
+        events.some(
+          (e) => (e as { payload?: { state?: string } }).payload?.state === "final",
+        ),
+      ).toBe(true),
+    );
+    const createCalls = findCalls(calls, "POST", "/api/session");
+    expect(createCalls).toHaveLength(1);
+    expect((createCalls[0]?.body as { model: Record<string, unknown> }).model).toMatchObject({
+      providerID: "opencode",
+      id: "eff-model",
+      variant: "max",
+    });
+    const messageCalls = calls.filter((c) => pathOf(c) === "/api/session/ses_create1/message");
+    expect(messageCalls.length).toBeGreaterThan(0);
+    expect(messageCalls.every((c) => c.url.includes("limit=50"))).toBe(true);
   });
 });

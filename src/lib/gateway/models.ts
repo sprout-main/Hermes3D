@@ -4,6 +4,10 @@ export type GatewayModelChoice = {
   provider: string;
   contextWindow?: number;
   reasoning?: boolean;
+  // Per-model reasoning effort ids (OpenCode variants carrying a
+  // reasoningEffort setting), e.g. ["low", "high", "max"]. Absent on
+  // backends that do not report variants (legacy hardcoded list applies).
+  variants?: string[];
 };
 
 type GatewayModelAliasEntry = {

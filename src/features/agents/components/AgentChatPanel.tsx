@@ -931,6 +931,54 @@ const InlineHoverTooltip = ({
   );
 };
 
+export const formatThinkingLevelLabel = (value: string): string => {
+  switch (value) {
+    case "off":
+      return "Off";
+    case "minimal":
+      return "Minimal";
+    case "low":
+      return "Low";
+    case "medium":
+      return "Medium";
+    case "high":
+      return "High";
+    case "xhigh":
+      return "XHigh";
+    case "max":
+      return "Max";
+    case "none":
+      return "None";
+    default:
+      return value ? value.charAt(0).toUpperCase() + value.slice(1) : "Default";
+  }
+};
+
+export const LEGACY_THINKING_LEVEL_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "", label: "Default" },
+  { value: "off", label: "Off" },
+  { value: "minimal", label: "Minimal" },
+  { value: "low", label: "Low" },
+  { value: "medium", label: "Medium" },
+  { value: "high", label: "High" },
+  { value: "xhigh", label: "XHigh" },
+];
+
+// Backends that report per-model variants (OpenCode) get exactly that
+// model's efforts (+ Default); backends that do not keep the legacy list.
+export const resolveThinkingLevelOptions = (
+  variants: string[] | undefined,
+): Array<{ value: string; label: string }> => {
+  if (!variants) return LEGACY_THINKING_LEVEL_OPTIONS;
+  return [
+    { value: "", label: "Default" },
+    ...variants.map((variant) => ({
+      value: variant,
+      label: formatThinkingLevelLabel(variant),
+    })),
+  ];
+};
+
 const AgentChatComposer = memo(function AgentChatComposer({
   value,
   onChange,
@@ -989,7 +1037,7 @@ const AgentChatComposer = memo(function AgentChatComposer({
   queuedMessages: string[];
   onRemoveQueuedMessage?: (index: number) => void;
   inputRef: (el: HTMLTextAreaElement | HTMLInputElement | null) => void;
-  modelOptions: { value: string; label: string }[];
+  modelOptions: { value: string; label: string; variants?: string[] }[];
   modelValue: string;
   allowThinking: boolean;
   thinkingValue: string;
@@ -1029,24 +1077,28 @@ const AgentChatComposer = memo(function AgentChatComposer({
     return modelOptions.find((option) => option.value === modelValue)?.label ?? modelValue;
   }, [modelOptions, modelValue]);
   const modelSelectWidthCh = Math.max(11, Math.min(44, modelSelectedLabel.length + 6));
-  const thinkingSelectedLabel = useMemo(() => {
-    switch (thinkingValue) {
-      case "off":
-        return "Off";
-      case "minimal":
-        return "Minimal";
-      case "low":
-        return "Low";
-      case "medium":
-        return "Medium";
-      case "high":
-        return "High";
-      case "xhigh":
-        return "XHigh";
-      default:
-        return "Default";
-    }
-  }, [thinkingValue]);
+  const selectedModelVariants = modelOptions.find(
+    (option) => option.value === modelValue,
+  )?.variants;
+  const thinkingOptions = useMemo(
+    () => resolveThinkingLevelOptions(selectedModelVariants),
+    [selectedModelVariants],
+  );
+  // A stored effort the selected model does not offer displays as Default
+  // (it is not applied adapter-side either) instead of a phantom value.
+  const effectiveThinkingValue =
+    selectedModelVariants &&
+    thinkingValue &&
+    !selectedModelVariants.includes(thinkingValue)
+      ? ""
+      : thinkingValue;
+  const thinkingSelectedLabel = useMemo(
+    () =>
+      effectiveThinkingValue
+        ? formatThinkingLevelLabel(effectiveThinkingValue)
+        : "Default",
+    [effectiveThinkingValue],
+  );
   const thinkingSelectWidthCh = Math.max(9, Math.min(22, thinkingSelectedLabel.length + 6));
   return (
     <>
@@ -1079,20 +1131,18 @@ const AgentChatComposer = memo(function AgentChatComposer({
               <select
                 className="ui-input ui-control-important h-6 rounded-md border-white/10 px-1.5 text-[10px] font-semibold text-white"
                 aria-label="Thinking"
-                value={thinkingValue}
+                value={effectiveThinkingValue}
                 style={{ ...CHAT_SELECT_STYLE, width: `${thinkingSelectWidthCh}ch` }}
                 onChange={(event) => {
                   const nextValue = event.target.value.trim();
                   onThinkingChange(nextValue ? nextValue : null);
                 }}
               >
-                <option value="">Default</option>
-                <option value="off">Off</option>
-                <option value="minimal">Minimal</option>
-                <option value="low">Low</option>
-                <option value="medium">Medium</option>
-                <option value="high">High</option>
-                <option value="xhigh">XHigh</option>
+                {thinkingOptions.map((option) => (
+                  <option key={option.value || "default"} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
               </select>
             </InlineHoverTooltip>
           ) : null}
@@ -1488,6 +1538,7 @@ export const AgentChatPanel = ({
           value: key,
           label: !alias || alias === key ? key : alias,
           reasoning: entry.reasoning,
+          variants: entry.variants,
         };
       }),
     [models]
@@ -1510,10 +1561,14 @@ export const AgentChatPanel = ({
       : rawModelValue;
   const modelOptionsWithFallback =
     modelValue && !modelOptions.some((option) => option.value === modelValue)
-      ? [{ value: modelValue, label: modelValue, reasoning: undefined }, ...modelOptions]
+      ? [{ value: modelValue, label: modelValue, reasoning: undefined, variants: undefined }, ...modelOptions]
       : modelOptions;
   const selectedModel = modelOptionsWithFallback.find((option) => option.value === modelValue);
-  const allowThinking = selectedModel?.reasoning !== false;
+  // Models reporting variants offer exactly those efforts (none offered =
+  // no selector); legacy backends without variants keep the reasoning flag.
+  const allowThinking = selectedModel?.variants
+    ? selectedModel.variants.length > 0
+    : selectedModel?.reasoning !== false;
 
   const avatarSeed = agent.avatarSeed ?? agent.agentId;
   const avatarProfile = agent.avatarProfile ?? null;
@@ -1881,6 +1936,7 @@ export const AgentChatPanel = ({
             modelOptions={modelOptionsWithFallback.map((option) => ({
               value: option.value,
               label: option.label,
+              variants: option.variants,
             }))}
             modelValue={modelValue}
             allowThinking={allowThinking}

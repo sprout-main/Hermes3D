@@ -236,6 +236,15 @@ function configFilePath() {
   return override ? override : defaultConfigFilePath();
 }
 
+function defaultSessionSettingsFilePath() {
+  return path.join(os.homedir(), ".hermes", "opencode-adapter-session-settings.json");
+}
+
+function sessionSettingsFilePath() {
+  const override = process.env.OPENCODE_ADAPTER_SESSION_SETTINGS_FILE;
+  return override ? override : defaultSessionSettingsFilePath();
+}
+
 function defaultCustomAgentsDir() {
   return path.join(os.homedir(), ".hermes", "opencode-agents");
 }
@@ -315,11 +324,18 @@ function _setFetchImplForTests(fn) {
 const officeToOc = new Map();
 const ocToOffice = new Map();
 let agentCache = [];
+let agentCacheFetchedAt = 0;
+let agentFetchInFlight = null;
 let modelCache = [];
+let modelCacheFetchedAt = 0;
+let modelFetchInFlight = null;
+const AGENTS_CACHE_TTL_MS = 60000;
+const MODELS_CACHE_TTL_MS = 60000;
 /** Configured-provider discovery cache (60s TTL): {providers:Set, defaultModel:{providerID,id}|null, fetchedAt}. */
 let configuredCache = null;
 let configuredInFlight = null;
 const sessionSettings = new Map();
+let sessionSettingsLoaded = false;
 const activeRuns = new Map();
 /** sessionKey -> tail promise serializing chat sends for that session (CR-02). */
 const sessionSendChains = new Map();
@@ -338,8 +354,15 @@ function _resetStateForTests(options = {}) {
   officeToOc.clear();
   ocToOffice.clear();
   agentCache = [];
+  agentCacheFetchedAt = 0;
+  agentFetchInFlight = null;
   modelCache = [];
-  if (!options.keepSessionSettings) sessionSettings.clear();
+  modelCacheFetchedAt = 0;
+  modelFetchInFlight = null;
+  if (!options.keepSessionSettings) {
+    sessionSettings.clear();
+    sessionSettingsLoaded = false;
+  }
   activeRuns.clear();
   sessionsRegistry.clear();
   sessionSendChains.clear();
@@ -476,6 +499,9 @@ function loadRegistryFromDisk() {
         opencodeAgentId: value.opencodeAgentId,
         opencodeSessionId: value.opencodeSessionId,
         updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : null,
+        ...(typeof value.modelSignature === "string" && value.modelSignature
+          ? { modelSignature: value.modelSignature }
+          : {}),
       });
     }
     if (dropped > 0) {
@@ -632,6 +658,55 @@ function saveCustomAgentsToDisk() {
     return true;
   } catch (err) {
     console.warn("[opencode-adapter] Could not save custom agents:", sanitizeUpstreamError(err));
+    return false;
+  }
+}
+
+// Per-session model/thinking settings persistence (~/.hermes/opencode-adapter-
+// session-settings.json): model + reasoning effort chosen in the office must
+// survive adapter restarts, just like the session registry itself.
+function loadSessionSettingsFromDisk() {
+  if (sessionSettingsLoaded) return;
+  sessionSettingsLoaded = true;
+  sessionSettings.clear();
+  const file = sessionSettingsFilePath();
+  try {
+    if (!fs.existsSync(file)) return;
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    const sessions = isPlainObject(data) ? data.sessions : null;
+    if (!isPlainObject(sessions)) {
+      throw new Error("session settings shape invalid (expected { sessions: {...} })");
+    }
+    for (const [key, value] of Object.entries(sessions)) {
+      if (!SESSION_KEY_RE.test(key) || !isPlainObject(value)) continue;
+      const entry = {};
+      if (typeof value.model === "string" && value.model.trim()) entry.model = value.model.trim();
+      if (typeof value.modelProvider === "string" && value.modelProvider.trim()) {
+        entry.modelProvider = value.modelProvider.trim();
+      }
+      if (typeof value.thinkingLevel === "string" && value.thinkingLevel.trim()) {
+        entry.thinkingLevel = value.thinkingLevel.trim();
+      }
+      if (Object.keys(entry).length > 0) sessionSettings.set(key, entry);
+    }
+  } catch (err) {
+    sessionSettings.clear();
+    const quarantinedTo = quarantineCorruptFile(file, "session settings");
+    console.warn(
+      `[opencode-adapter] Could not load session settings (starting empty${quarantinedTo ? `; corrupt file quarantined to ${quarantinedTo}` : ""}):`,
+      sanitizeUpstreamError(err)
+    );
+  }
+}
+
+function saveSessionSettingsToDisk() {
+  try {
+    const sessions = {};
+    for (const [key, entry] of sessionSettings.entries()) sessions[key] = entry;
+    writeJsonAtomic(sessionSettingsFilePath(), { version: 1, sessions });
+    return true;
+  } catch (err) {
+    console.warn("[opencode-adapter] Could not save session settings:", sanitizeUpstreamError(err));
     return false;
   }
 }
@@ -1190,23 +1265,37 @@ function mapOpenCodeAgents(rawList, directory) {
 }
 
 async function fetchOpenCodeAgents(options = {}) {
-  if (options.ensure !== false) await ensureOpenCodeServer();
-  let data;
-  try {
-    data = await ocFetch("/api/agent");
-  } catch (err) {
-    if (agentCache.length > 0) return agentCache;
-    throw err;
+  // TTL cache + in-flight dedupe: hydration fans out to many concurrent
+  // sessions.list calls, and re-fetching the 57KB agent directory per call
+  // was a visible connect/send delay. Built-in agents change only with an
+  // OpenCode restart/config edit; custom agents merge adapter-side.
+  if (agentCache.length > 0 && Date.now() - agentCacheFetchedAt < AGENTS_CACHE_TTL_MS) {
+    return agentCache;
   }
-  const raw = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
-  if (raw.length === 0 && agentCache.length > 0) return agentCache;
-  const directory =
-    data && !Array.isArray(data) && data.location && typeof data.location.directory === "string"
-      ? data.location.directory
-      : "";
-  agentDirectory = directory;
-  agentCache = mapOpenCodeAgents(raw, directory);
-  return agentCache;
+  if (agentFetchInFlight) return agentFetchInFlight;
+  agentFetchInFlight = (async () => {
+    if (options.ensure !== false) await ensureOpenCodeServer();
+    let data;
+    try {
+      data = await ocFetch("/api/agent");
+    } catch (err) {
+      if (agentCache.length > 0) return agentCache;
+      throw err;
+    }
+    const raw = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
+    if (raw.length === 0 && agentCache.length > 0) return agentCache;
+    const directory =
+      data && !Array.isArray(data) && data.location && typeof data.location.directory === "string"
+        ? data.location.directory
+        : "";
+    agentDirectory = directory;
+    agentCache = mapOpenCodeAgents(raw, directory);
+    agentCacheFetchedAt = Date.now();
+    return agentCache;
+  })().finally(() => {
+    agentFetchInFlight = null;
+  });
+  return agentFetchInFlight;
 }
 
 const CONFIGURED_PROVIDERS_TTL_MS = 60000;
@@ -1353,21 +1442,60 @@ function filterModelsToConfigured(models, discovery) {
   return filtered;
 }
 
+function variantIdsForModel(m) {
+  // OpenCode variants carry reasoning efforts (settings.reasoningEffort)
+  // per model; only those ids are reasoning efforts the office can offer.
+  const raw = Array.isArray(m?.variants) ? m.variants : [];
+  const ids = [];
+  for (const entry of raw) {
+    if (typeof entry === "string" && entry.trim()) {
+      ids.push(entry.trim());
+    } else if (entry && typeof entry === "object" && typeof entry.id === "string" && entry.id.trim()) {
+      const effort = entry.settings && typeof entry.settings === "object" ? entry.settings.reasoningEffort : undefined;
+      if (typeof effort === "string" && effort.trim()) ids.push(entry.id.trim());
+    }
+  }
+  return ids;
+}
+
 async function fetchOpenCodeModels() {
-  await ensureOpenCodeServer();
-  const data = await ocFetch("/api/model");
-  const raw = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
-  const catalog = raw
-    .filter((m) => m && typeof m === "object")
-    .map((m) => ({
-      id: typeof m.modelID === "string" && m.modelID ? m.modelID : typeof m.id === "string" ? m.id : "",
-      name: typeof m.name === "string" && m.name ? m.name : typeof m.modelID === "string" ? m.modelID : "",
-      provider: typeof m.providerID === "string" ? m.providerID : "",
-    }))
-    .filter((m) => m.id);
-  const discovery = await getConfiguredProviders().catch(() => null);
-  modelCache = filterModelsToConfigured(catalog, discovery);
-  return modelCache;
+  // TTL cache + in-flight dedupe (mirrors the providers discovery cache):
+  // the catalog is ~650KB / hundreds of models, and sessions.list/chat.send
+  // resolution previously re-fetched it on every call.
+  if (modelCache.length > 0 && Date.now() - modelCacheFetchedAt < MODELS_CACHE_TTL_MS) {
+    return modelCache;
+  }
+  if (modelFetchInFlight) return modelFetchInFlight;
+  modelFetchInFlight = (async () => {
+    try {
+      await ensureOpenCodeServer();
+      const data = await ocFetch("/api/model");
+      const raw = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
+      const catalog = raw
+        .filter((m) => m && typeof m === "object")
+        .map((m) => {
+          const variants = variantIdsForModel(m);
+          return {
+            id: typeof m.modelID === "string" && m.modelID ? m.modelID : typeof m.id === "string" ? m.id : "",
+            name: typeof m.name === "string" && m.name ? m.name : typeof m.modelID === "string" ? m.modelID : "",
+            provider: typeof m.providerID === "string" ? m.providerID : "",
+            variants,
+            reasoning: variants.length > 0,
+          };
+        })
+        .filter((m) => m.id);
+      const discovery = await getConfiguredProviders().catch(() => null);
+      modelCache = filterModelsToConfigured(catalog, discovery);
+      modelCacheFetchedAt = Date.now();
+      return modelCache;
+    } catch (err) {
+      if (modelCache.length > 0) return modelCache;
+      throw err;
+    }
+  })().finally(() => {
+    modelFetchInFlight = null;
+  });
+  return modelFetchInFlight;
 }
 
 function parseModelRefString(model) {
@@ -1473,18 +1601,32 @@ function mapOpenCodeMessages(rawDesc) {
   return out;
 }
 
-async function fetchOpenCodeMessages(opencodeSessionId) {
-  const data = await ocFetch(`/api/session/${encodeURIComponent(opencodeSessionId)}/message`);
+async function fetchOpenCodeMessages(opencodeSessionId, limit) {
+  const suffix =
+    typeof limit === "number" && Number.isFinite(limit) && limit > 0
+      ? `?limit=${Math.floor(limit)}`
+      : "";
+  const data = await ocFetch(`/api/session/${encodeURIComponent(opencodeSessionId)}/message${suffix}`);
   const raw = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
   return raw;
+}
+
+function modelRefSignature(modelRef) {
+  if (!modelRef || typeof modelRef !== "object") return "";
+  return `${modelRef.providerID || ""}/${modelRef.id || ""}@${modelRef.variant || ""}`;
 }
 
 async function ensureOpenCodeSession({ sessionKey, officeAgentId, opencodeAgentId, modelRef }) {
   loadRegistryFromDisk();
   const existing = sessionsRegistry.get(sessionKey);
   if (existing?.opencodeSessionId) {
-    if (modelRef) {
-      try { await ocFetch(`/api/session/${encodeURIComponent(existing.opencodeSessionId)}/model`, { method: "POST", body: { model: modelRef } }); } catch {}
+    const signature = modelRefSignature(modelRef);
+    if (modelRef && signature !== existing.modelSignature) {
+      try {
+        await ocFetch(`/api/session/${encodeURIComponent(existing.opencodeSessionId)}/model`, { method: "POST", body: { model: modelRef } });
+        existing.modelSignature = signature;
+        saveRegistryToDisk();
+      } catch {}
     }
     return existing.opencodeSessionId;
   }
@@ -1498,6 +1640,7 @@ async function ensureOpenCodeSession({ sessionKey, officeAgentId, opencodeAgentI
     opencodeAgentId,
     opencodeSessionId: sessionId,
     updatedAt: Date.now(),
+    ...(modelRef ? { modelSignature: modelRefSignature(modelRef) } : {}),
   });
   saveRegistryToDisk();
   return sessionId;
@@ -1619,7 +1762,8 @@ async function handleMethod(method, params, id, sendEvent) {
         loadRegistryFromDisk();
         const key = sessionKeyFor(agentId);
         if (sessionsRegistry.delete(key)) saveRegistryToDisk();
-        sessionSettings.delete(key);
+        loadSessionSettingsFromDisk();
+        if (sessionSettings.delete(key)) saveSessionSettingsToDisk();
         return resOk(id, { ok: true, removedBindings: 0 });
       }
       try {
@@ -1696,6 +1840,7 @@ async function handleMethod(method, params, id, sendEvent) {
             fallbackProvider = models[0].provider || fallbackProvider;
           }
         } catch {}
+        loadSessionSettingsFromDisk();
         const sessions = agents.map((agent) => {
           const key = sessionKeyFor(agent.id);
           const entry = sessionsRegistry.get(key);
@@ -1713,6 +1858,9 @@ async function handleMethod(method, params, id, sendEvent) {
             modelProvider: settings.model
               ? storedModelProvider(settings.model, settings.modelProvider) || fallbackProvider
               : fallbackProvider,
+            ...(typeof settings.thinkingLevel === "string" && settings.thinkingLevel
+              ? { thinkingLevel: settings.thinkingLevel }
+              : {}),
           };
         });
         return resOk(id, { sessions });
@@ -1731,6 +1879,7 @@ async function handleMethod(method, params, id, sendEvent) {
         }
       }
       loadRegistryFromDisk();
+      loadSessionSettingsFromDisk();
       const previews = [];
       for (const key of keys) {
         const entry = sessionsRegistry.get(key);
@@ -1741,6 +1890,12 @@ async function handleMethod(method, params, id, sendEvent) {
           const bare = bareStoredModel(settingsModel, settingsEntry?.modelProvider);
           const provider = storedModelProvider(settingsModel, settingsEntry?.modelProvider);
           settingsModelField = { model: provider ? `${provider}/${bare}` : bare };
+        }
+        if (typeof settingsEntry?.thinkingLevel === "string" && settingsEntry.thinkingLevel) {
+          settingsModelField = {
+            ...settingsModelField,
+            thinkingLevel: settingsEntry.thinkingLevel,
+          };
         }
         if (!entry) {
           previews.push({ key, status: "empty", items: [], ...settingsModelField });
@@ -1802,26 +1957,65 @@ async function handleMethod(method, params, id, sendEvent) {
       }
 
       loadRegistryFromDisk();
+      loadSessionSettingsFromDisk();
+      const current = sessionSettings.get(key) || {};
+      const hasThinking = p.thinkingLevel !== undefined;
+      const normalizedThinking =
+        typeof p.thinkingLevel === "string" && p.thinkingLevel.trim()
+          ? p.thinkingLevel.trim()
+          : null;
+      // Target model for the effort: the newly patched model wins, else the
+      // stored per-session model. Efforts are per-model OpenCode variants.
+      let targetRef = modelRef;
+      if (!targetRef && current.model) {
+        targetRef = {
+          providerID: storedModelProvider(current.model, current.modelProvider) || undefined,
+          id: bareStoredModel(current.model, current.modelProvider),
+        };
+      }
+      let effortConfirmed = false;
+      if (hasThinking && normalizedThinking && targetRef?.id) {
+        const catalog = await fetchOpenCodeModels().catch(() => null);
+        const hit = catalog?.find((m) =>
+          targetRef.providerID ? m.provider === targetRef.providerID && m.id === targetRef.id : m.id === targetRef.id,
+        );
+        // Strict only when the model reports efforts at all: an effort it
+        // does not list is rejected. Variant-less models/catalogs stay
+        // lenient (stored but never applied upstream).
+        if (hit && (hit.variants || []).length > 0 && !hit.variants.includes(normalizedThinking)) {
+          return resErr(
+            id,
+            "not_found",
+            `Reasoning effort ${normalizedThinking} is not available for model ${targetRef.id}`,
+          );
+        }
+        effortConfirmed = Boolean(hit && (hit.variants || []).includes(normalizedThinking));
+      }
+      const effectiveRef = targetRef
+        ? { ...targetRef, ...(normalizedThinking && effortConfirmed ? { variant: normalizedThinking } : {}) }
+        : null;
       const entry = sessionsRegistry.get(key);
-      if (entry && hasModel) {
+      if (entry && effectiveRef && (hasModel || hasThinking)) {
         try {
           await ocFetch(`/api/session/${encodeURIComponent(entry.opencodeSessionId)}/model`, {
             method: "POST",
-            body: { model: modelRef },
+            body: { model: effectiveRef },
           });
+          entry.modelSignature = modelRefSignature(effectiveRef);
+          saveRegistryToDisk();
         } catch (err) {
           return resErr(id, "internal_error", sanitizeUpstreamError(err));
         }
       }
 
-      const current = sessionSettings.get(key) || {};
       const next = { ...current };
       if (hasModel) {
         next.model = modelRef.id;
         next.modelProvider = modelRef.providerID;
       }
-      if (p.thinkingLevel !== undefined) next.thinkingLevel = p.thinkingLevel;
+      if (hasThinking) next.thinkingLevel = normalizedThinking;
       sessionSettings.set(key, next);
+      saveSessionSettingsToDisk();
 
       const resolvedProvider = storedModelProvider(next.model, next.modelProvider);
       const resolvedModel = bareStoredModel(typeof next.model === "string" ? next.model : "", next.modelProvider);
@@ -1860,7 +2054,8 @@ async function handleMethod(method, params, id, sendEvent) {
           return resErr(id, "internal_error", "Could not persist custom agent session reset");
         }
       }
-      sessionSettings.delete(key);
+      loadSessionSettingsFromDisk();
+      if (sessionSettings.delete(key)) saveSessionSettingsToDisk();
       return resOk(id, { ok: true });
     }
 
@@ -1954,6 +2149,7 @@ async function handleMethod(method, params, id, sendEvent) {
             emitChat("error", { errorMessage: `Agent ${officeAgentId} not found` });
             return;
           }
+          loadSessionSettingsFromDisk();
           const settings = sessionSettings.get(sessionKey) || {};
           let modelRef = null;
           if (settings.model) {
@@ -1976,6 +2172,18 @@ async function handleMethod(method, params, id, sendEvent) {
             const firmModel = readFirmModelSetting();
             if (firmModel) modelRef = await resolveFirmModelRef(firmModel);
           }
+          // Reasoning effort is a per-model OpenCode variant: apply the
+          // stored effort only when the resolved model actually offers it.
+          if (modelRef && typeof settings.thinkingLevel === "string" && settings.thinkingLevel.trim()) {
+            const effort = settings.thinkingLevel.trim();
+            const catalog = await fetchOpenCodeModels().catch(() => null);
+            const hit = catalog?.find(
+              (m) => m.provider === modelRef.providerID && m.id === modelRef.id,
+            );
+            if (hit && (hit.variants || []).includes(effort)) {
+              modelRef = { ...modelRef, variant: effort };
+            }
+          }
           let opencodeSessionId = await ensureOpenCodeSession({
             sessionKey,
             officeAgentId,
@@ -1989,7 +2197,7 @@ async function handleMethod(method, params, id, sendEvent) {
           }
           let snapshotAssistantId = null;
           try {
-            const before = await fetchOpenCodeMessages(opencodeSessionId);
+            const before = await fetchOpenCodeMessages(opencodeSessionId, 50);
             snapshotAssistantId = before.find((m) => m && m.type === "assistant")?.id ?? null;
           } catch {
             snapshotAssistantId = null;
@@ -2076,7 +2284,7 @@ async function handleMethod(method, params, id, sendEvent) {
             emitChat("aborted", {});
             return;
           }
-          const raw = await fetchOpenCodeMessages(opencodeSessionId);
+          const raw = await fetchOpenCodeMessages(opencodeSessionId, 50);
           const latestAssistant = raw.find((m) => m && m.type === "assistant");
           const reply = latestAssistant ? textFromParts(latestAssistant.content) : "";
           const failure =
@@ -2287,7 +2495,7 @@ async function handleMethod(method, params, id, sendEvent) {
     case "models.list": {
       try {
         const models = await fetchOpenCodeModels();
-        return resOk(id, { models: models.map((m) => ({ id: m.id, name: m.name, provider: m.provider })) });
+        return resOk(id, { models: models.map((m) => ({ id: m.id, name: m.name, provider: m.provider, variants: m.variants || [], reasoning: Boolean(m.reasoning) })) });
       } catch (err) {
         return resErr(id, "internal_error", sanitizeUpstreamError(err));
       }
@@ -2509,6 +2717,7 @@ module.exports = {
   _internals: {
     ocFetch,
     sessionsFilePath,
+    sessionSettingsFilePath,
     agentsFilePath,
     configFilePath,
     customAgentsDir,
