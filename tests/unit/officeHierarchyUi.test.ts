@@ -625,4 +625,58 @@ describe("AgentEditorModal hierarchy section", () => {
     expect(screen.getByLabelText("Team")).toHaveValue("verification");
     expect(screen.getByLabelText("Reports to")).toHaveValue("agent-2");
   });
+
+  it("RetroOffice3D has no chatter murmur and booth audio always returns null", () => {
+    const retro = readSource("src/features/retro-office/RetroOffice3D.tsx");
+    expect(retro).not.toContain("ConversationChatterAudio");
+    expect(retro).not.toContain("chatterAudioRef");
+    expect(retro).not.toContain("setActiveConversationCount");
+    const boothStart = retro.indexOf("const getBoothAudioContext");
+    expect(boothStart).toBeGreaterThan(-1);
+    const boothSlice = retro.slice(
+      boothStart,
+      retro.indexOf("const playPhoneKeyTone", boothStart),
+    );
+    expect(boothSlice).toContain("return null");
+    expect(boothSlice).not.toContain("new AudioContextCtor");
+  });
+
+  it("no unconditional audio remains in PixelOffice2D or OfficeScreen", () => {
+    const pixel = readSource("src/features/pixel-office/PixelOffice2D.tsx");
+    expect(pixel).not.toContain("AudioContext");
+    expect(pixel).not.toContain("new Audio(");
+    const screenSource = readSource(
+      "src/features/office/screens/OfficeScreen.tsx",
+    );
+    expect(screenSource).not.toContain("AudioContext");
+    expect(screenSource).not.toContain("new Audio(");
+  });
+
+  it("OfficeScreen persists model/thinking via sessions.patch mutation (no local-only reset)", () => {
+    const screenSource = readSource(
+      "src/features/office/screens/OfficeScreen.tsx",
+    );
+    expect(screenSource).toContain("applySessionSettingMutation");
+    const modelStart = screenSource.indexOf("onModelChange={(value)");
+    expect(modelStart).toBeGreaterThan(-1);
+    const modelSlice = screenSource.slice(
+      modelStart,
+      screenSource.indexOf("onThinkingChange={(value)", modelStart),
+    );
+    expect(modelSlice).toContain("applySessionSettingMutation({");
+    expect(modelSlice).toContain('field: "model"');
+    expect(modelSlice).toContain("sessionKey: focusedChatAgent.sessionKey");
+    expect(modelSlice).not.toContain('patch: { model:');
+  });
+
+  it("AgentChatPanel normalizes double-prefixed model values to a known option", () => {
+    const panel = readSource(
+      "src/features/agents/components/AgentChatPanel.tsx",
+    );
+    expect(panel).toContain("const rawModelValue = agent.model");
+    expect(panel).toContain("strippedModelValue");
+    expect(panel).toContain(
+      "modelOptions.some((option) => option.value === strippedModelValue)",
+    );
+  });
 });

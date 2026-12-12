@@ -150,3 +150,9 @@ Ask the main thread e.g.: "Have verification/code-reviewer review the agents dep
 ## Sprint 8.5 (completed 2026-12-12)
 
 - Firm model policy: `gateway.firmModel` Studio setting enforced by the OpenCode adapter for every new session (explicit configured model wins, unconfigured firm model safely ignored); spawn packets carry lead-chosen model (form select from configured models, submit-time recheck, profile application, banner + chat delivery); hierarchy profiles carry optional per-agent model override, editor shows inherited firm model and preserves explicit overrides.
+
+## Sprint 9 (completed 2026-12-12)
+
+- Audio (PR46 equivalent): conversation chatter murmur and messaging-booth tones/ring/voice disabled in 3D office (no unconditional audio left); voice synthesis bypassed when disabled or no ElevenLabs key (no network call, silent skip; no MiniMax).
+- Gateway adapters (PR45 equivalents): OpenCode adapter gains persisted custom agents, real sandboxed agents.files.*, persistent config store; Hermes adapter gains persisted agents/files/config, sandboxed FS tools in its tool loop, and profile/COMPANY/skills prompt assembly. Workspace validation, realpath containment, team-tool caller allowlist, atomic+quarantined persistence, sticky bare-id model reporting.
+- Model selector stickiness: OfficeScreen model/thinking changes now call sessions.patch (previously local-state only, reset on hydration to firm first entry); preview model consumed in hydration; canonical composite agent.model normalization.

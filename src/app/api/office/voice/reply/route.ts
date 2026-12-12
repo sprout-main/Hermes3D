@@ -31,6 +31,11 @@ export async function POST(request: Request) {
       voiceId: body.voiceId,
       speed: body.speed,
     });
+    if (!response) {
+      // Synthesis bypassed (no ElevenLabs API key configured): 204 tells
+      // the playback hook to skip silently instead of erroring.
+      return new Response(null, { status: 204 });
+    }
     return new Response(response.body, {
       status: 200,
       headers: {

@@ -69,6 +69,9 @@ unconfigured-provider model, while `sessions.patch` returns `not_found` (CR-10).
 | `OPENCODE_BIN` | PATH lookup | Explicit opencode binary. Paths containing shell metacharacters (`& \| < > ^ % "` or newlines) are rejected. `.exe`/plain binaries spawn with `shell: false`; `.cmd`/`.bat` spawn via ComSpec with a quoted fixed command line; a `.ps1` shim spawns via `powershell -NoProfile -ExecutionPolicy Bypass -File`. PATH lookup prefers `.cmd`, then `.exe`, then `.ps1` |
 | `OPENCODE_SERVER_PASSWORD` | _(unset)_ | Server Basic-auth password (username is always `opencode`). `OPENCODE_PASSWORD` is accepted as an alias. Never logged. The header is sent only over loopback HTTP or any HTTPS URL |
 | `OPENCODE_ADAPTER_SESSIONS_FILE` | `~/.hermes/opencode-adapter-sessions.json` | Office sessionKey → OpenCode session registry persistence. Overrides not ending in `.json` are ignored with a warning |
+| `OPENCODE_ADAPTER_AGENTS_FILE` | `~/.hermes/opencode-adapter-agents.json` | Custom office agents registry (`agents.create`/`update`/`delete`). Written atomically (temp + rename); a corrupt file is quarantined to `<file>.corrupt-<timestamp>` before starting empty |
+| `OPENCODE_ADAPTER_CONFIG_FILE` | `~/.hermes/opencode-adapter-config.json` | Adapter-owned gateway config store backing `config.get`/`config.set`/`config.patch` (never the real OpenCode config). Same atomic-write + quarantine behaviour |
+| `OPENCODE_ADAPTER_AGENTS_DIR` | `~/.hermes/opencode-agents` | Custom agent workspace root: each custom agent's files live in `<dir>/<officeId>/` (created on demand) |
 
 Autostart is **loopback-only**: it spawns only when the
 `OPENCODE_SERVER_URL` hostname is `127.0.0.1`, `localhost`, or `::1`
@@ -139,24 +142,75 @@ adapter keeps the mapping both ways.
 Hidden agents (`compaction`, `title`, `summary`) are filtered out. `plan`
 is skipped in v1: it is a primary read-only planner with no firm charter,
 and `build` is already the office COO entry point. Unmapped custom agents
-still appear under their OpenCode name with a sanitized id. Each agent's
-`workspace` is the OpenCode server's project directory (`location.directory`
-from `/api/agent`).
+still appear under their OpenCode name with a sanitized id. Each built-in
+agent's `workspace` is the OpenCode server's project directory
+(`location.directory` from `/api/agent`); custom office agents (below)
+get their own workspace under `OPENCODE_ADAPTER_AGENTS_DIR`.
 
 Department leads spawn members **inside OpenCode**: chat a lead (e.g. Theo)
 in the office and ask it to delegate — the lead session's subagent tool
-spawns the member session server-side. There is no office-side create.
+spawns the member session server-side.
+
+### Custom office agents (PR45 equivalents, 2026-12-12)
+
+`agents.create {name, role?, title?, description?, instructions?, avatarSeed?}`
+creates a persisted office-only agent with a sanitized slug id (suffix
+`-2`, `-3`… on collision with custom or built-in ids) in the agents
+registry file above. `agents.list` merges built-in mapped agents with the
+persisted customs (built-ins win id collisions). `agents.update` patches
+`name`/`role`/`title`/`description`/`instructions` on customs only;
+`agents.delete` removes customs (and their office session). Built-in
+OpenCode agents cannot be updated or deleted from the office — both return
+`unsupported_method` (they are defined by the OpenCode server); unknown ids
+return `not_found`.
+
+Custom agents have no OpenCode agent definition, so chat routes them to the
+OpenCode `build` agent (`POST /api/session {agent:"build", ...}` — the probed
+session-create fields `{agent,title,model}` carry no system field). The
+custom agent's `instructions` are prepended to the **first** message of a
+session as `[Custom agent instructions]\n<instructions>\n\n---\n<text>`;
+prefixed sessionKeys are persisted on the registry entry
+(`instructedSessionKeys`) so restarts do not repeat the prefix, and
+`sessions.reset` clears the mark for that key.
+
+### Agent files and config store (PR45 equivalents)
+
+`agents.files.get`/`agents.files.set` operate on **real files** sandboxed
+to the agent workspace: built-ins use the OpenCode server's
+`location.directory` (from `/api/agent`), customs use
+`<OPENCODE_ADAPTER_AGENTS_DIR>/<officeId>/` (created on demand). Paths must
+resolve inside the workspace — absolute paths and `..` escapes are refused
+(`invalid_params`); text only, 256KB cap on read and write; parent
+directories are created on set. Response shapes match the demo adapter:
+`{file:{content}}` / `{file:{missing:true}}` on get, `{}` on set.
+
+`config.get`/`config.set`/`config.patch` are backed by the adapter-owned
+config store file (never the real OpenCode config, which this adapter must
+not write). `config.get` returns `{path, exists, hash, file:{...stored}, config:{gateway…, opencode…, ...stored}}`
+with a real SHA-256 slice of the store file. `config.set` replaces the store
+(`{raw}` JSON string, `{config}`, or `{file}` payloads); `config.patch`
+shallow-merges top-level keys (`null` deletes a key). Both honour
+`baseHash`: a stale hash returns a conflict error telling the caller to
+re-run `config.get` (the Studio retry contract).
+
+**Deviations from upstream PR45** (`hermes-gateway-adapter.js`): no FS
+tool-loop tools and no system-prompt assembly from profile files, `COMPANY.md`,
+or workspace skills for OpenCode agents — OpenCode agents already carry their
+own system prompts from `.opencode/agents` files and use OpenCode's native
+file tools (sandboxed by the OpenCode server itself); the office file editor
+uses `agents.files.*` only. PR45's debounced plain writes are also replaced
+with the session-registry pattern (atomic temp+rename, corrupt quarantine).
 
 ## v1 limitations
 
-- `agents.create`, `agents.update`, `agents.delete`, `agents.get`,
-  `agents.files.*`, `config.patch`/`config.set`, `exec.approvals.set`,
-  `exec.approval.resolve`, `cron.*`, `wake`, `tasks.list` return
-  `unsupported_method` (never fake success). Implemented and advertised in
-  hello `features.methods`: `agents.list`, `sessions.list`,
-  `sessions.preview`, `sessions.patch`, `sessions.reset`, `chat.send`,
-  `chat.abort`, `chat.history`, `agent.wait`, `status`, `config.get`,
-  `skills.status`, `models.list`, `exec.approvals.get`.
+- `agents.get`, `exec.approvals.set`, `exec.approval.resolve`, `cron.*`,
+  `wake`, `tasks.list` return `unsupported_method` (never fake success).
+  Implemented and advertised in hello `features.methods`: `agents.list`,
+  `agents.create`, `agents.update`, `agents.delete`, `agents.files.get`,
+  `agents.files.set`, `sessions.list`, `sessions.preview`,
+  `sessions.patch`, `sessions.reset`, `chat.send`, `chat.abort`,
+  `chat.history`, `agent.wait`, `status`, `config.get`, `config.set`,
+  `config.patch`, `skills.status`, `models.list`, `exec.approvals.get`.
 - `skills.status` maps each OpenCode `/api/skill` item with
   `name` = first non-empty of `name`/`title`/`id` (entries with none are
   skipped) and derives `skillKey` from that name, matching the demo entry
@@ -201,9 +255,12 @@ spawns the member session server-side. There is no office-side create.
   `resErr` (demo error shape) instead of masking them as empty, and
   `sessions.reset` propagates an upstream DELETE failure as an error
   (the registry entry is retained for retry).
-- `config.get` does a real filesystem check for
-  `.opencode/opencode.jsonc` and returns a real SHA-256 hash slice of
-  that file (empty when absent). The demo adapter advertises but never
+- `config.get` reads the adapter-owned config store (see "Agent files
+  and config store" above) with a real SHA-256 hash slice of that file
+  (empty hash and `exists:false` before the first `config.set`).
+  `sessions.preview` previews additionally carry a `model` field: the
+  office settings model for the key when set, otherwise the model derived
+  from the latest OpenCode assistant message (`providerID/id`). The demo adapter advertises but never
   emits `heartbeat`, so this adapter does not advertise it either
   (hello events are `chat`, `presence` only).
 - Session mapping persists to `~/.hermes/opencode-adapter-sessions.json`
@@ -229,3 +286,33 @@ except Studio's own settings.
 ## OpenCode-only model list (2026-12-12)
 
 `models.list` only ever returns `opencode`-provider models (filtered from the full catalog; falls back to the configured-provider list only if a catalog has no opencode models). The firm model (`gateway.firmModel` / `OPENCODE_FIRM_MODEL`, when configured) is pinned first so the Studio combobox defaults to it. Live check: 11 opencode models, `opencode/big-pickle` first.
+
+## S9 hardening notes (2026-12-12)
+
+- Model ids: `sessions.list` and `sessions.patch` `resolved.model` return the
+  bare model id (`modelRef.id`) with `modelProvider` as a separate field, so
+  Studio re-joining `provider/model` cannot double-prefix. Stored
+  `sessionSettings.model` is normalized to the bare id (with
+  `modelProvider` kept alongside). `sessions.preview` has no provider
+  sibling field, so it intentionally keeps the composite `provider/model`
+  shape (reconstructed from the stored provider + bare id).
+- Agent files confinement: `resolveWorkspaceFilePath` realpaths the
+  workspace root and the nearest existing parent of the target and rejects
+  escapes; a final-component symlink is refused for read/write. Built-in
+  agents with an unknown server directory resolve to `not_found` (never
+  `process.cwd()`).
+- Persistence failures are surfaced, not swallowed: `saveCustomAgentsToDisk`
+  returns a boolean and `agents.create`/`agents.update`/`agents.delete`
+  (plus the instructed-mark saves in `sessions.reset` and chat) return /
+  emit `internal_error` and roll back on failure. Changing an agent's
+  instructions clears its `instructedSessionKeys` so the next chat
+  re-prepends the new instructions. `agents.create` fetches built-in agents
+  before choosing a unique id, and `agents.delete` removes only that
+  agent's workspace directory under the agents root.
+- The companion Hermes adapter (`server/hermes-gateway-adapter.js`)
+  received the parallel S9 hardening: `~/.hermes`-allowlisted workspaces
+  with the main workspace reserved, unique `workspace-<newId>` defaults,
+  main-only team tools, realpath-confined FS/prompt reads, synchronous
+  persistence with signal flush and corrupt-file quarantine, a 256 KiB
+  `agents.files.set` cap, a 60k profile-prompt budget, and stat-gated
+  `read_file` truncation.

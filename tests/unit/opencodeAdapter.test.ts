@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 
 type Internals = {
   ocFetch: (pathname: string, options?: Record<string, unknown>) => Promise<unknown>;
   sessionsFilePath: () => string;
+  agentsFilePath: () => string;
+  configFilePath: () => string;
+  customAgentWorkspace: (officeId: string) => string;
   isLoopbackHostname: (hostname: string) => boolean;
   isAllowedWsOrigin: (origin?: string) => boolean;
   isWellFormedSessionKey: (key: unknown) => boolean;
@@ -18,6 +21,9 @@ type Internals = {
     port: string,
     hostname: string
   ) => { command: string; args: string[]; shell: boolean };
+  resolveWorkspaceFilePath: (workspace: string, name: string) => string;
+  resolveAgentWorkspaceForFiles: (officeAgentId: string) => Promise<{ workspace: string; custom: boolean } | null>;
+  realpathNearestExisting: (target: string) => string;
 };
 
 const adapter = (await import("../../server/opencode-adapter.js")) as unknown as {
@@ -120,6 +126,9 @@ const agentListBody = {
 
 let tempDir: string;
 let sessionsFile: string;
+let agentsFile: string;
+let configFile: string;
+let agentsDir: string;
 let calls: FetchCall[];
 
 function writeRegistry(sessions: Record<string, unknown>) {
@@ -131,6 +140,12 @@ beforeEach(() => {
   process.env.OPENCODE_ADAPTER_SETTINGS_FILE = path.join(tempDir, "settings.json");
   sessionsFile = path.join(tempDir, "sessions.json");
   process.env.OPENCODE_ADAPTER_SESSIONS_FILE = sessionsFile;
+  agentsFile = path.join(tempDir, "agents.json");
+  process.env.OPENCODE_ADAPTER_AGENTS_FILE = agentsFile;
+  configFile = path.join(tempDir, "adapter-config.json");
+  process.env.OPENCODE_ADAPTER_CONFIG_FILE = configFile;
+  agentsDir = path.join(tempDir, "opencode-agents");
+  process.env.OPENCODE_ADAPTER_AGENTS_DIR = agentsDir;
   process.env.OPENCODE_SERVER_AUTOSTART = "false";
   delete process.env.OPENCODE_SERVER_PASSWORD;
   delete process.env.OPENCODE_PASSWORD;
@@ -145,6 +160,9 @@ afterEach(() => {
   adapter._resetStateForTests();
   vi.restoreAllMocks();
   delete process.env.OPENCODE_ADAPTER_SESSIONS_FILE;
+  delete process.env.OPENCODE_ADAPTER_AGENTS_FILE;
+  delete process.env.OPENCODE_ADAPTER_CONFIG_FILE;
+  delete process.env.OPENCODE_ADAPTER_AGENTS_DIR;
   delete process.env.OPENCODE_SERVER_AUTOSTART;
   delete process.env.OPENCODE_SERVER_URL;
   delete process.env.OPENCODE_SERVER_PASSWORD;
@@ -174,9 +192,16 @@ describe("opencode-gateway-adapter", () => {
     expect(hello.features.methods).toContain("chat.send");
     expect(hello.features.methods).toContain("exec.approvals.get");
     expect(hello.features.methods).toContain("skills.status");
-    expect(hello.features.methods).not.toContain("agents.create");
-    expect(hello.features.methods).not.toContain("agents.update");
-    expect(hello.features.methods).not.toContain("agents.delete");
+    expect(hello.features.methods).toContain("agents.create");
+    expect(hello.features.methods).toContain("agents.update");
+    expect(hello.features.methods).toContain("agents.delete");
+    expect(hello.features.methods).toContain("agents.files.get");
+    expect(hello.features.methods).toContain("agents.files.set");
+    expect(hello.features.methods).toContain("config.set");
+    expect(hello.features.methods).toContain("config.patch");
+    expect(hello.features.methods).not.toContain("exec.approvals.set");
+    expect(hello.features.methods).not.toContain("cron.add");
+    expect(hello.features.methods).not.toContain("wake");
     expect(hello.features.events).not.toContain("heartbeat");
     expect(hello.auth).toMatchObject({ role: "operator", scopes: ["operator.admin"] });
     expect((hello.snapshot as { health: { defaultAgentId: string } }).health.defaultAgentId).toBe("build");
@@ -829,8 +854,8 @@ describe("opencode-gateway-adapter", () => {
     expect(done.payload).toMatchObject({ status: "done" });
   });
 
-  it("unknown and mutating agent methods return unsupported_method (v1 limitation)", async () => {
-    for (const [i, method] of ["agents.create", "agents.update", "agents.delete", "cron.add", "totally.unknown"].entries()) {
+  it("unknown and still-unsupported methods return unsupported_method", async () => {
+    for (const [i, method] of ["cron.add", "exec.approvals.set", "wake", "totally.unknown"].entries()) {
       await expect(handleMethod(method, {}, `u${i}`, () => {})).resolves.toMatchObject({
         type: "res",
         id: `u${i}`,
@@ -1068,20 +1093,21 @@ describe("opencode-gateway-adapter", () => {
     expect(sessions.byAgent.find((a) => a.agentId === "general")?.recent.map((r) => r.key)).toEqual(["agent:general:main"]);
   });
 
-  it("CR-14 config.get reports a real filesystem check and a real sha256 slice", async () => {
+  it("config.get reads the adapter-owned store (empty before first set, real sha256 after)", async () => {
     const response = await handleMethod("config.get", {}, "cfg1", () => {});
     expect(response).toMatchObject({ ok: true });
-    const payload = response.payload as { hash: string; exists: boolean; path: string };
-    const expectedPath = path.join(process.cwd(), ".opencode", "opencode.jsonc");
-    expect(payload.path).toBe(expectedPath);
-    expect(payload.exists).toBe(existsSync(expectedPath));
-    if (payload.exists) {
-      const expectedHash = createHash("sha256").update(readFileSync(expectedPath)).digest("hex").slice(0, 16);
-      expect(payload.hash).toBe(expectedHash);
-    } else {
-      expect(payload.hash).toBe("");
-    }
-    expect(payload.hash).not.toBe("opencode-adapter");
+    const payload = response.payload as {
+      hash: string;
+      exists: boolean;
+      path: string;
+      file: Record<string, unknown>;
+      config: Record<string, unknown>;
+    };
+    expect(payload.path).toBe(configFile);
+    expect(payload.exists).toBe(false);
+    expect(payload.hash).toBe("");
+    expect(payload.file).toEqual({});
+    expect(payload.config).toMatchObject({ gateway: { reload: { mode: "hot" } } });
   });
 
   it("CR-11 skills.status maps upstream skills on success", async () => {
@@ -1455,7 +1481,7 @@ describe("opencode-gateway-adapter", () => {
     );
     expect(response).toMatchObject({
       ok: true,
-      payload: { ok: true, key: "agent:build:main", resolved: { model: "omniroute/coding-free-peak", modelProvider: "omniroute" } },
+      payload: { ok: true, key: "agent:build:main", resolved: { model: "coding-free-peak", modelProvider: "omniroute" } },
     });
     expect(JSON.stringify(response.payload)).not.toContain("should-not-leak");
     const modelCalls = findCalls(calls, "POST", "/api/session/ses_patchomni/model");
@@ -1684,5 +1710,706 @@ describe("opencode-gateway-adapter", () => {
     await handleMethod("models.list", {}, "ba3", () => {});
     const loopbackCall = findCalls(calls, "GET", "/api/model").at(-1);
     expect(loopbackCall?.headers.Authorization).toMatch(/^Basic /);
+  });
+
+  it("PR45 agents.create persists, merges into agents.list, reloads after reset, and dedupes slugs", async () => {
+    adapter._setFetchImplForTests(makeFetchMock([{ path: "/api/agent", body: agentListBody }], calls));
+    const created = await handleMethod(
+      "agents.create",
+      {
+        name: "Test Helper",
+        role: "Helper",
+        title: "Helper",
+        description: "A helpful tester",
+        instructions: "Be helpful and brief.",
+        avatarSeed: "seed-1",
+      },
+      "ac1",
+      () => {}
+    );
+    expect(created).toMatchObject({
+      ok: true,
+      payload: { agentId: "test-helper", name: "Test Helper", workspace: path.join(agentsDir, "test-helper") },
+    });
+    expect(existsSync(path.join(agentsDir, "test-helper"))).toBe(true);
+
+    const persisted = JSON.parse(readFileSync(agentsFile, "utf8")) as {
+      agents: Record<string, Record<string, unknown>>;
+    };
+    expect(persisted.agents["test-helper"]).toMatchObject({
+      id: "test-helper",
+      name: "Test Helper",
+      role: "Helper",
+      title: "Helper",
+      description: "A helpful tester",
+      instructions: "Be helpful and brief.",
+      avatarSeed: "seed-1",
+      instructedSessionKeys: [],
+    });
+    expect(typeof persisted.agents["test-helper"]?.createdAt).toBe("string");
+
+    const list1 = await handleMethod("agents.list", {}, "ac2", () => {});
+    const agents1 = (list1.payload as { agents: Array<Record<string, unknown>> }).agents;
+    expect(agents1.find((a) => a.id === "test-helper")).toMatchObject({
+      name: "Test Helper",
+      role: "Helper",
+      title: "Helper",
+      description: "A helpful tester",
+      workspace: path.join(agentsDir, "test-helper"),
+    });
+    expect(agents1.find((a) => a.id === "build")).toBeDefined();
+
+    // Simulate an adapter restart: in-memory state is dropped, disk reloads.
+    adapter._resetStateForTests();
+    const list2 = await handleMethod("agents.list", {}, "ac3", () => {});
+    const agents2 = (list2.payload as { agents: Array<Record<string, unknown>> }).agents;
+    expect(agents2.find((a) => a.id === "test-helper")?.name).toBe("Test Helper");
+
+    const dup = await handleMethod("agents.create", { name: "Test Helper" }, "ac4", () => {});
+    expect(dup.payload).toMatchObject({ agentId: "test-helper-2" });
+  });
+
+  it("PR45 agents.update patches persisted fields; built-in update/delete are unsupported, unknown is not_found", async () => {
+    adapter._setFetchImplForTests(makeFetchMock([{ path: "/api/agent", body: agentListBody }], calls));
+    await handleMethod("agents.list", {}, "au0", () => {});
+    await handleMethod(
+      "agents.create",
+      { name: "Updatable", role: "Old Role", instructions: "old instructions" },
+      "au1",
+      () => {}
+    );
+
+    const updated = await handleMethod(
+      "agents.update",
+      {
+        agentId: "updatable",
+        name: "Renamed Bot",
+        role: "New Role",
+        description: "new desc",
+        instructions: "new instructions",
+      },
+      "au2",
+      () => {}
+    );
+    expect(updated).toMatchObject({ ok: true, payload: { ok: true, removedBindings: 0 } });
+    const persisted = JSON.parse(readFileSync(agentsFile, "utf8")) as {
+      agents: Record<string, Record<string, unknown>>;
+    };
+    expect(persisted.agents["updatable"]).toMatchObject({
+      name: "Renamed Bot",
+      role: "New Role",
+      title: "New Role",
+      description: "new desc",
+      instructions: "new instructions",
+    });
+
+    const builtinUpdate = await handleMethod("agents.update", { agentId: "build", name: "Nope" }, "au3", () => {});
+    expect(builtinUpdate).toMatchObject({ ok: false, error: { code: "unsupported_method" } });
+    const unknownUpdate = await handleMethod("agents.update", { agentId: "nope", name: "Nope" }, "au4", () => {});
+    expect(unknownUpdate).toMatchObject({ ok: false, error: { code: "not_found" } });
+
+    const builtinDelete = await handleMethod("agents.delete", { agentId: "build" }, "au5", () => {});
+    expect(builtinDelete).toMatchObject({ ok: false, error: { code: "unsupported_method" } });
+
+    const deleted = await handleMethod("agents.delete", { agentId: "updatable" }, "au6", () => {});
+    expect(deleted).toMatchObject({ ok: true, payload: { ok: true, removedBindings: 0 } });
+    const after = JSON.parse(readFileSync(agentsFile, "utf8")) as { agents: Record<string, unknown> };
+    expect(after.agents["updatable"]).toBeUndefined();
+    const deleteAgain = await handleMethod("agents.delete", { agentId: "updatable" }, "au7", () => {});
+    expect(deleteAgain).toMatchObject({ ok: false, error: { code: "not_found" } });
+  });
+
+  it("PR45 corrupt custom-agents registry is quarantined by rename before starting empty", async () => {
+    writeFileSync(agentsFile, "{oops", "utf8");
+    adapter._resetStateForTests();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    adapter._setFetchImplForTests(makeFetchMock([{ path: "/api/agent", body: agentListBody }], calls));
+    const response = await handleMethod("agents.list", {}, "cq1", () => {});
+    expect(response).toMatchObject({ ok: true });
+    const ids = (response.payload as { agents: Array<{ id: string }> }).agents.map((a) => a.id);
+    expect(ids).toContain("build");
+    expect(existsSync(agentsFile)).toBe(false);
+    const quarantined = readdirSync(tempDir).filter((name) => name.includes("agents.json.corrupt-"));
+    expect(quarantined).toHaveLength(1);
+    expect(readFileSync(path.join(tempDir, quarantined[0] as string), "utf8")).toBe("{oops");
+    expect(warn.mock.calls.map((c) => String(c[0])).join(" ")).toContain("quarantined");
+  });
+
+  it("PR45 agents.files round-trip on real fs for custom + built-in workspaces; escapes and oversize rejected", async () => {
+    const builtinBody = { location: { directory: tempDir }, data: agentListBody.data };
+    adapter._setFetchImplForTests(makeFetchMock([{ path: "/api/agent", body: builtinBody }], calls));
+    await handleMethod("agents.create", { name: "File Bot" }, "af0", () => {});
+
+    const setCustom = await handleMethod(
+      "agents.files.set",
+      { agentId: "file-bot", name: "notes/hello.txt", content: "hello file" },
+      "af1",
+      () => {}
+    );
+    expect(setCustom).toMatchObject({ ok: true, payload: {} });
+    expect(readFileSync(path.join(agentsDir, "file-bot", "notes", "hello.txt"), "utf8")).toBe("hello file");
+
+    const getCustom = await handleMethod(
+      "agents.files.get",
+      { agentId: "file-bot", name: "notes/hello.txt" },
+      "af2",
+      () => {}
+    );
+    expect(getCustom).toMatchObject({ ok: true, payload: { file: { content: "hello file" } } });
+
+    const getMissing = await handleMethod(
+      "agents.files.get",
+      { agentId: "file-bot", name: "missing.md" },
+      "af3",
+      () => {}
+    );
+    expect(getMissing).toMatchObject({ ok: true, payload: { file: { missing: true } } });
+
+    const escapeSet = await handleMethod(
+      "agents.files.set",
+      { agentId: "file-bot", name: "../escape.txt", content: "evil" },
+      "af4",
+      () => {}
+    );
+    expect(escapeSet).toMatchObject({ ok: false, error: { code: "invalid_params" } });
+    expect(existsSync(path.join(agentsDir, "escape.txt"))).toBe(false);
+
+    const absSet = await handleMethod(
+      "agents.files.set",
+      { agentId: "file-bot", name: path.join(tempDir, "abs.txt"), content: "evil" },
+      "af5",
+      () => {}
+    );
+    expect(absSet).toMatchObject({ ok: false, error: { code: "invalid_params" } });
+    expect(existsSync(path.join(tempDir, "abs.txt"))).toBe(false);
+
+    const oversizeSet = await handleMethod(
+      "agents.files.set",
+      { agentId: "file-bot", name: "big.txt", content: "x".repeat(256 * 1024 + 1) },
+      "af6",
+      () => {}
+    );
+    expect(oversizeSet).toMatchObject({ ok: false, error: { code: "invalid_params" } });
+
+    writeFileSync(path.join(agentsDir, "file-bot", "big-on-disk.txt"), "y".repeat(256 * 1024 + 1), "utf8");
+    const oversizeGet = await handleMethod(
+      "agents.files.get",
+      { agentId: "file-bot", name: "big-on-disk.txt" },
+      "af7",
+      () => {}
+    );
+    expect(oversizeGet).toMatchObject({ ok: false, error: { code: "invalid_params" } });
+
+    const unknownAgent = await handleMethod(
+      "agents.files.get",
+      { agentId: "nope-agent", name: "x.txt" },
+      "af8",
+      () => {}
+    );
+    expect(unknownAgent).toMatchObject({ ok: false, error: { code: "not_found" } });
+
+    // Built-in agents use the OpenCode server location.directory workspace.
+    const setBuiltin = await handleMethod(
+      "agents.files.set",
+      { agentId: "build", name: "sub/builtin-note.txt", content: "built-in file" },
+      "af9",
+      () => {}
+    );
+    expect(setBuiltin).toMatchObject({ ok: true, payload: {} });
+    expect(readFileSync(path.join(tempDir, "sub", "builtin-note.txt"), "utf8")).toBe("built-in file");
+    const getBuiltin = await handleMethod(
+      "agents.files.get",
+      { agentId: "build", name: "sub/builtin-note.txt" },
+      "af10",
+      () => {}
+    );
+    expect(getBuiltin).toMatchObject({ ok: true, payload: { file: { content: "built-in file" } } });
+  });
+
+  it("PR45 config.set replaces, config.patch shallow-merges with null-delete, persists, and rejects stale baseHash", async () => {
+    const set1 = await handleMethod(
+      "config.set",
+      { raw: JSON.stringify({ agents: { list: [{ id: "x" }] }, gateway: { reload: { mode: "hot" } } }) },
+      "cf1",
+      () => {}
+    );
+    expect(set1).toMatchObject({ ok: true });
+    const hash1 = (set1.payload as { hash: string }).hash;
+    expect(hash1).toBe(createHash("sha256").update(readFileSync(configFile)).digest("hex").slice(0, 16));
+
+    const get1 = await handleMethod("config.get", {}, "cf2", () => {});
+    expect(get1.payload).toMatchObject({
+      exists: true,
+      hash: hash1,
+      path: configFile,
+      file: { agents: { list: [{ id: "x" }] } },
+    });
+
+    const patch = await handleMethod("config.patch", { patch: { extra: 1, agents: null } }, "cf3", () => {});
+    expect(patch).toMatchObject({ ok: true });
+    const get2 = await handleMethod("config.get", {}, "cf4", () => {});
+    const file2 = (get2.payload as { file: Record<string, unknown> }).file;
+    expect(file2).toMatchObject({ extra: 1, gateway: { reload: { mode: "hot" } } });
+    expect("agents" in file2).toBe(false);
+
+    // Raw-string patch form (the Studio heartbeat path sends {raw}) merges too.
+    const rawPatch = await handleMethod(
+      "config.patch",
+      { raw: JSON.stringify({ extra: 2, added: true }) },
+      "cf5",
+      () => {}
+    );
+    expect(rawPatch).toMatchObject({ ok: true });
+    const get3 = await handleMethod("config.get", {}, "cf6", () => {});
+    expect((get3.payload as { file: Record<string, unknown> }).file).toMatchObject({ extra: 2, added: true });
+
+    const stale = await handleMethod(
+      "config.set",
+      { config: { only: true }, baseHash: "stale-hash" },
+      "cf7",
+      () => {}
+    );
+    expect(stale).toMatchObject({ ok: false });
+    expect((stale.error as { message: string }).message).toContain("re-run config.get");
+
+    const replace = await handleMethod("config.set", { config: { only: true } }, "cf8", () => {});
+    expect(replace).toMatchObject({ ok: true });
+    const get4 = await handleMethod("config.get", {}, "cf9", () => {});
+    expect((get4.payload as { file: Record<string, unknown> }).file).toEqual({ only: true });
+
+    const bad = await handleMethod("config.set", { raw: "{not json" }, "cf10", () => {});
+    expect(bad).toMatchObject({ ok: false, error: { code: "invalid_params" } });
+  });
+
+  it("PR45 corrupt config store is quarantined by rename before starting empty", async () => {
+    writeFileSync(configFile, "{bad config", "utf8");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const response = await handleMethod("config.get", {}, "cfq1", () => {});
+    expect(response).toMatchObject({ ok: true, payload: { exists: false, hash: "", file: {} } });
+    expect(existsSync(configFile)).toBe(false);
+    const quarantined = readdirSync(tempDir).filter((name) => name.includes("adapter-config.json.corrupt-"));
+    expect(quarantined).toHaveLength(1);
+    expect(readFileSync(path.join(tempDir, quarantined[0] as string), "utf8")).toBe("{bad config");
+    expect(warn.mock.calls.map((c) => String(c[0])).join(" ")).toContain("quarantined");
+  });
+
+  it("PR45 chat to a custom agent creates a build session and prefixes instructions on the first message only", async () => {
+    const events: Array<Record<string, unknown>> = [];
+    const promptTexts: string[] = [];
+    let promptCount = 0;
+    adapter._setFetchImplForTests(
+      makeFetchMock(
+        [
+          { path: "/api/agent", body: agentListBody },
+          { method: "POST", path: "/api/session", body: { data: { id: "ses_custom1" } } },
+          {
+            method: "POST",
+            path: "/api/session/ses_custom1/prompt",
+            handler: (ctx) => {
+              promptCount += 1;
+              promptTexts.push((ctx.body as { text?: string })?.text ?? "");
+              return { body: { data: { id: `msg_u${promptCount}`, type: "user" } } };
+            },
+          },
+          { method: "POST", path: "/api/experimental/session/ses_custom1/wait", status: 204, body: undefined },
+          {
+            path: "/api/session/ses_custom1/message",
+            body: () =>
+              promptCount === 0
+                ? { data: [], cursor: { previous: null, next: null } }
+                : {
+                    data: [
+                      {
+                        id: `msg_a${promptCount}`,
+                        type: "assistant",
+                        agent: "build",
+                        content: [{ type: "text", text: `reply-${promptCount}` }],
+                        finish: "stop",
+                      },
+                      { id: `msg_u${promptCount}`, type: "user", text: "hi" },
+                    ],
+                    cursor: { previous: null, next: null },
+                  },
+          },
+        ],
+        calls
+      )
+    );
+    await handleMethod(
+      "agents.create",
+      { name: "Chat Bot", instructions: "Always be brief." },
+      "cc0",
+      () => {}
+    );
+
+    const finals = () =>
+      events.filter((e) => e.event === "chat" && (e.payload as { state?: string })?.state === "final").length;
+
+    await handleMethod(
+      "chat.send",
+      { sessionKey: "agent:chat-bot:main", message: "hi", idempotencyKey: "run-c1" },
+      "cc1",
+      (frame) => events.push(frame as Record<string, unknown>)
+    );
+    await vi.waitFor(() => expect(finals()).toBe(1));
+
+    const createCalls = findCalls(calls, "POST", "/api/session");
+    expect(createCalls).toHaveLength(1);
+    expect(createCalls[0]?.body).toMatchObject({ agent: "build" });
+    expect(promptTexts).toEqual(["[Custom agent instructions]\nAlways be brief.\n\n---\nhi"]);
+
+    const persistedAfterFirst = JSON.parse(readFileSync(agentsFile, "utf8")) as {
+      agents: Record<string, { instructedSessionKeys: string[] }>;
+    };
+    expect(persistedAfterFirst.agents["chat-bot"]?.instructedSessionKeys).toContain("agent:chat-bot:main");
+
+    await handleMethod(
+      "chat.send",
+      { sessionKey: "agent:chat-bot:main", message: "again", idempotencyKey: "run-c2" },
+      "cc2",
+      (frame) => events.push(frame as Record<string, unknown>)
+    );
+    await vi.waitFor(() => expect(finals()).toBe(2));
+    expect(promptTexts).toEqual([
+      "[Custom agent instructions]\nAlways be brief.\n\n---\nhi",
+      "again",
+    ]);
+    expect(findCalls(calls, "POST", "/api/session")).toHaveLength(1);
+  });
+
+  it("sessions.preview includes the current model: settings model wins over the OpenCode assistant model", async () => {
+    writeRegistry({
+      "agent:build:main": {
+        officeAgentId: "build",
+        opencodeAgentId: "build",
+        opencodeSessionId: "ses_prevmodel",
+        updatedAt: 7,
+      },
+    });
+    adapter._setFetchImplForTests(
+      makeFetchMock(
+        [
+          {
+            path: "/api/model",
+            body: { data: [{ id: "some-model", modelID: "some-model", providerID: "opencode", name: "Some" }] },
+          },
+          { method: "POST", path: "/api/session/ses_prevmodel/model", status: 204, body: undefined },
+          {
+            path: "/api/session/ses_prevmodel/message",
+            body: {
+              data: [
+                {
+                  id: "m2",
+                  type: "assistant",
+                  model: { id: "big-pickle", providerID: "opencode" },
+                  content: [{ type: "text", text: "preview reply" }],
+                },
+                { id: "m1", type: "user", text: "preview question" },
+              ],
+            },
+          },
+        ],
+        calls
+      )
+    );
+
+    const derived = await handleMethod("sessions.preview", { keys: ["agent:build:main"] }, "pm1", () => {});
+    const derivedPreviews = (derived.payload as { previews: Array<{ model?: string }> }).previews;
+    expect(derivedPreviews[0]?.model).toBe("opencode/big-pickle");
+
+    const patch = await handleMethod(
+      "sessions.patch",
+      { key: "agent:build:main", model: "opencode/some-model" },
+      "pm2",
+      () => {}
+    );
+    expect(patch).toMatchObject({ ok: true });
+
+    const withSettings = await handleMethod("sessions.preview", { keys: ["agent:build:main"] }, "pm3", () => {});
+    const previews = (withSettings.payload as { previews: Array<{ model?: string }> }).previews;
+    expect(previews[0]?.model).toBe("opencode/some-model");
+  });
+  it("S9-01 sessions.patch/list return bare model id, preview keeps composite", async () => {
+    writeRegistry({
+      "agent:build:main": {
+        officeAgentId: "build",
+        opencodeAgentId: "build",
+        opencodeSessionId: "ses_bare1",
+        updatedAt: 7,
+      },
+    });
+    adapter._setFetchImplForTests(
+      makeFetchMock(
+        [
+          { path: "/api/agent", body: agentListBody },
+          {
+            path: "/api/model",
+            body: { data: [{ id: "some-model", modelID: "some-model", providerID: "opencode", name: "Some" }] },
+          },
+          { method: "POST", path: "/api/session/ses_bare1/model", status: 204, body: undefined },
+          {
+            path: "/api/session/ses_bare1/message",
+            body: {
+              data: [
+                { id: "m2", type: "assistant", model: { id: "big-pickle", providerID: "opencode" }, content: [{ type: "text", text: "reply" }] },
+                { id: "m1", type: "user", text: "hi" },
+              ],
+            },
+          },
+        ],
+        calls
+      )
+    );
+    const patch = await handleMethod(
+      "sessions.patch",
+      { key: "agent:build:main", model: "opencode/some-model" },
+      "s901-patch",
+      () => {}
+    );
+    expect(patch).toMatchObject({
+      ok: true,
+      payload: { ok: true, key: "agent:build:main", resolved: { model: "some-model", modelProvider: "opencode" } },
+    });
+    const list = await handleMethod("sessions.list", {}, "s901-list", () => {});
+    const sessions = (list.payload as { sessions: Array<Record<string, unknown>> }).sessions;
+    const buildSession = sessions.find((s) => s.key === "agent:build:main");
+    expect(buildSession).toMatchObject({ model: "some-model", modelProvider: "opencode" });
+    const preview = await handleMethod("sessions.preview", { keys: ["agent:build:main"] }, "s901-preview", () => {});
+    const previews = (preview.payload as { previews: Array<Record<string, unknown>> }).previews;
+    expect(previews[0]?.model).toBe("opencode/some-model");
+    expect(previews[0]).not.toHaveProperty("modelProvider");
+  });
+
+  it("S9-13 agents.create fetches built-ins first so a slug colliding with build suffixes", async () => {
+    adapter._setFetchImplForTests(makeFetchMock([{ path: "/api/agent", body: agentListBody }], calls));
+    const created = await handleMethod("agents.create", { name: "Build" }, "s913-create", () => {});
+    expect(created).toMatchObject({
+      ok: true,
+      payload: { agentId: "build-2", workspace: path.join(agentsDir, "build-2") },
+    });
+    const persisted = JSON.parse(readFileSync(agentsFile, "utf8")) as {
+      agents: Record<string, Record<string, unknown>>;
+    };
+    expect(persisted.agents["build-2"]).toMatchObject({ id: "build-2", name: "Build" });
+    const list = await handleMethod("agents.list", {}, "s913-list", () => {});
+    const ids = (list.payload as { agents: Array<{ id: string }> }).agents.map((a) => a.id);
+    expect(ids).toContain("build");
+    expect(ids).toContain("build-2");
+  });
+
+  it("S9-09 agents.create/update/delete surface internal_error when persistence fails and roll back", async () => {
+    adapter._setFetchImplForTests(makeFetchMock([{ path: "/api/agent", body: agentListBody }], calls));
+    const created = await handleMethod(
+      "agents.create",
+      { name: "Good Bot", instructions: "keep me" },
+      "s909-create",
+      () => {}
+    );
+    expect(created).toMatchObject({ ok: true, payload: { agentId: "good-bot" } });
+    const blocker = path.join(tempDir, "blocker");
+    writeFileSync(blocker, "not a dir", "utf8");
+    process.env.OPENCODE_ADAPTER_AGENTS_FILE = path.join(blocker, "agents.json");
+    try {
+      const badCreate = await handleMethod("agents.create", { name: "Second Bot" }, "s909-bad-create", () => {});
+      expect(badCreate).toMatchObject({ ok: false, error: { code: "internal_error" } });
+      const badUpdate = await handleMethod(
+        "agents.update",
+        { agentId: "good-bot", name: "Should Not Stick" },
+        "s909-bad-update",
+        () => {}
+      );
+      expect(badUpdate).toMatchObject({ ok: false, error: { code: "internal_error" } });
+      const badDelete = await handleMethod("agents.delete", { agentId: "good-bot" }, "s909-bad-delete", () => {});
+      expect(badDelete).toMatchObject({ ok: false, error: { code: "internal_error" } });
+    } finally {
+      process.env.OPENCODE_ADAPTER_AGENTS_FILE = agentsFile;
+    }
+    const list = await handleMethod("agents.list", {}, "s909-list", () => {});
+    const agents = (list.payload as { agents: Array<{ id: string; name: string }> }).agents;
+    expect(agents.find((a) => a.id === "good-bot")?.name).toBe("Good Bot");
+    expect(agents.map((a) => a.id)).not.toContain("second-bot");
+    const persisted = JSON.parse(readFileSync(agentsFile, "utf8")) as {
+      agents: Record<string, Record<string, unknown>>;
+    };
+    expect(persisted.agents["good-bot"]).toMatchObject({ name: "Good Bot" });
+    expect(persisted.agents["second-bot"]).toBeUndefined();
+  });
+
+  it("S9-10 agents.update changing instructions clears instructedSessionKeys", async () => {
+    adapter._setFetchImplForTests(makeFetchMock([{ path: "/api/agent", body: agentListBody }], calls));
+    await handleMethod(
+      "agents.create",
+      { name: "Clear Bot", instructions: "old instructions" },
+      "s910-create",
+      () => {}
+    );
+    const seeded = JSON.parse(readFileSync(agentsFile, "utf8")) as {
+      agents: Record<string, Record<string, unknown>>;
+    };
+    (seeded.agents["clear-bot"] as Record<string, unknown>).instructedSessionKeys = ["agent:clear-bot:main"];
+    writeFileSync(agentsFile, JSON.stringify(seeded, null, 2), "utf8");
+    adapter._resetStateForTests();
+    await handleMethod("agents.list", {}, "s910-list", () => {});
+    const renamed = await handleMethod(
+      "agents.update",
+      { agentId: "clear-bot", name: "Clear Bot Renamed" },
+      "s910-rename",
+      () => {}
+    );
+    expect(renamed).toMatchObject({ ok: true });
+    const afterRename = JSON.parse(readFileSync(agentsFile, "utf8")) as {
+      agents: Record<string, { instructedSessionKeys: string[] }>;
+    };
+    expect(afterRename.agents["clear-bot"]?.instructedSessionKeys).toEqual(["agent:clear-bot:main"]);
+    const updated = await handleMethod(
+      "agents.update",
+      { agentId: "clear-bot", instructions: "brand new instructions" },
+      "s910-update",
+      () => {}
+    );
+    expect(updated).toMatchObject({ ok: true });
+    const afterUpdate = JSON.parse(readFileSync(agentsFile, "utf8")) as {
+      agents: Record<string, { instructions: string; instructedSessionKeys: string[] }>;
+    };
+    expect(afterUpdate.agents["clear-bot"]?.instructions).toBe("brand new instructions");
+    expect(afterUpdate.agents["clear-bot"]?.instructedSessionKeys).toEqual([]);
+  });
+
+  it("S9-14 agents.delete removes only that custom agent workspace dir", async () => {
+    adapter._setFetchImplForTests(makeFetchMock([{ path: "/api/agent", body: agentListBody }], calls));
+    await handleMethod("agents.create", { name: "Delete Bot" }, "s914-create1", () => {});
+    await handleMethod("agents.create", { name: "Keep Bot" }, "s914-create2", () => {});
+    writeFileSync(path.join(agentsDir, "delete-bot", "note.txt"), "bye", "utf8");
+    writeFileSync(path.join(agentsDir, "keep-bot", "note.txt"), "stay", "utf8");
+    expect(existsSync(path.join(agentsDir, "delete-bot", "note.txt"))).toBe(true);
+    const deleted = await handleMethod("agents.delete", { agentId: "delete-bot" }, "s914-delete", () => {});
+    expect(deleted).toMatchObject({ ok: true });
+    expect(existsSync(path.join(agentsDir, "delete-bot"))).toBe(false);
+    expect(readFileSync(path.join(agentsDir, "keep-bot", "note.txt"), "utf8")).toBe("stay");
+  });
+
+  it("S9-16 built-in files with unknown directory return not_found (never cwd)", async () => {
+    const bodyWithoutDir = { data: agentListBody.data };
+    adapter._setFetchImplForTests(makeFetchMock([{ path: "/api/agent", body: bodyWithoutDir }], calls));
+    const direct = await internals.resolveAgentWorkspaceForFiles("build");
+    expect(direct).toBeNull();
+    const response = await handleMethod(
+      "agents.files.get",
+      { agentId: "build", name: "package.json" },
+      "s916-get",
+      () => {}
+    );
+    expect(response).toMatchObject({ ok: false, error: { code: "not_found" } });
+  });
+
+  it("S9-06 agents.files reject symlink escapes via realpath containment", async () => {
+    adapter._setFetchImplForTests(makeFetchMock([{ path: "/api/agent", body: agentListBody }], calls));
+    await handleMethod("agents.create", { name: "Link Bot" }, "s906-create", () => {});
+    const workspace = path.join(agentsDir, "link-bot");
+    expect(internals.resolveWorkspaceFilePath(workspace, "notes/ok.txt")).toBe(
+      path.join(workspace, "notes", "ok.txt")
+    );
+    expect(() => internals.resolveWorkspaceFilePath(workspace, "../outside.txt")).toThrow(/Refusing/);
+    const outsideDir = path.join(tempDir, "outside-secret");
+    mkdirSync(outsideDir, { recursive: true });
+    writeFileSync(path.join(outsideDir, "secret.txt"), "outside-secret", "utf8");
+    let junctionCreated = false;
+    try {
+      symlinkSync(outsideDir, path.join(workspace, "linkdir"), "junction");
+      junctionCreated = true;
+    } catch {}
+    if (junctionCreated) {
+      const escapeGet = await handleMethod(
+        "agents.files.get",
+        { agentId: "link-bot", name: "linkdir/secret.txt" },
+        "s906-get",
+        () => {}
+      );
+      expect(escapeGet).toMatchObject({ ok: false, error: { code: "invalid_params" } });
+      const escapeSet = await handleMethod(
+        "agents.files.set",
+        { agentId: "link-bot", name: "linkdir/evil.txt", content: "evil" },
+        "s906-set",
+        () => {}
+      );
+      expect(escapeSet).toMatchObject({ ok: false, error: { code: "invalid_params" } });
+      expect(existsSync(path.join(outsideDir, "evil.txt"))).toBe(false);
+      expect(() => internals.resolveWorkspaceFilePath(workspace, "linkdir/secret.txt")).toThrow(/Refusing/);
+    } else {
+      expect(internals.realpathNearestExisting(workspace)).toContain("link-bot");
+    }
+    let fileLinkCreated = false;
+    try {
+      symlinkSync(path.join(outsideDir, "secret.txt"), path.join(workspace, "link.txt"), "file");
+      fileLinkCreated = true;
+    } catch {}
+    if (fileLinkCreated) {
+      const finalLink = await handleMethod(
+        "agents.files.get",
+        { agentId: "link-bot", name: "link.txt" },
+        "s906-final",
+        () => {}
+      );
+      expect(finalLink).toMatchObject({ ok: false, error: { code: "invalid_params" } });
+    }
+  });
+
+  it("S9-09 sessions.reset surfaces internal_error when the instructed-mark save fails", async () => {
+    writeFileSync(
+      agentsFile,
+      JSON.stringify(
+        {
+          version: 1,
+          agents: {
+            "reset-bot": {
+              id: "reset-bot",
+              name: "Reset Bot",
+              role: "",
+              title: "",
+              description: "",
+              instructions: "be brief",
+              createdAt: "2026-12-12T00:00:00.000Z",
+              instructedSessionKeys: ["agent:reset-bot:main"],
+            },
+          },
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+    writeRegistry({
+      "agent:reset-bot:main": {
+        officeAgentId: "reset-bot",
+        opencodeAgentId: "build",
+        opencodeSessionId: "ses_reset9",
+        updatedAt: 7,
+      },
+    });
+    adapter._resetStateForTests();
+    adapter._setFetchImplForTests(
+      makeFetchMock(
+        [
+          { path: "/api/agent", body: agentListBody },
+          { method: "DELETE", path: "/api/session/ses_reset9", status: 204, body: undefined },
+        ],
+        calls
+      )
+    );
+    await handleMethod("agents.list", {}, "s909-reset-list", () => {});
+    const blocker = path.join(tempDir, "blocker-reset");
+    writeFileSync(blocker, "not a dir", "utf8");
+    process.env.OPENCODE_ADAPTER_AGENTS_FILE = path.join(blocker, "agents.json");
+    try {
+      const reset = await handleMethod(
+        "sessions.reset",
+        { key: "agent:reset-bot:main" },
+        "s909-reset",
+        () => {}
+      );
+      expect(reset).toMatchObject({ ok: false, error: { code: "internal_error" } });
+    } finally {
+      process.env.OPENCODE_ADAPTER_AGENTS_FILE = agentsFile;
+    }
   });
 });

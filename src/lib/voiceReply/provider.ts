@@ -26,13 +26,17 @@ const normalizeVoiceId = (value: string | null | undefined): string => {
   return DEFAULT_ELEVENLABS_VOICE_ID;
 };
 
+export const hasElevenLabsApiKey = (): boolean =>
+  Boolean(process.env.ELEVENLABS_API_KEY?.trim());
+
 const synthesizeWithElevenLabs = async (
   request: VoiceReplySynthesisRequest
-): Promise<Response> => {
+): Promise<Response | null> => {
   // TODO: Create Hermes3D voice and text skill.
   const apiKey = process.env.ELEVENLABS_API_KEY?.trim();
   if (!apiKey) {
-    throw new Error("Missing ELEVENLABS_API_KEY.");
+    // No key configured: silently bypass synthesis (no network call).
+    return null;
   }
   const voiceId = normalizeVoiceId(request.voiceId);
   const speed = normalizeVoiceSpeed(request.speed);
@@ -68,7 +72,7 @@ const synthesizeWithElevenLabs = async (
 
 export const synthesizeVoiceReply = async (
   request: VoiceReplySynthesisRequest
-): Promise<Response> => {
+): Promise<Response | null> => {
   const provider = request.provider ?? DEFAULT_VOICE_REPLY_PROVIDER;
   switch (provider) {
     case "elevenlabs":

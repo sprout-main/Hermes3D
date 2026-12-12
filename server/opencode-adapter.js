@@ -101,6 +101,9 @@
  *   OPENCODE_SERVER_PASSWORD     Basic-auth password for the OpenCode server (optional)
  *   OPENCODE_PASSWORD            alias of the above (optional)
  *   OPENCODE_ADAPTER_SESSIONS_FILE  session registry path override (default ~/.hermes/opencode-adapter-sessions.json)
+ *   OPENCODE_ADAPTER_AGENTS_FILE    custom office agents registry override (default ~/.hermes/opencode-adapter-agents.json)
+ *   OPENCODE_ADAPTER_CONFIG_FILE    adapter-owned gateway config store override (default ~/.hermes/opencode-adapter-config.json)
+ *   OPENCODE_ADAPTER_AGENTS_DIR     custom agent workspace root override (default ~/.hermes/opencode-agents)
  *
  * Hello: Studio accepts adapterType hermes|hermes-agent|demo|custom|opencode
  * (src/lib/gateway/protocol/GatewayBrowserClient.ts, GatewayClient.ts), so
@@ -113,6 +116,22 @@
  * still unsafe as ids in URLs/paths, so office ids sanitize every
  * non [A-Za-z0-9-_] run to "-" ("strategy-product-manager") and this
  * adapter keeps an officeId <-> opencodeAgentId registry map.
+ *
+ * PR45 equivalents (2026-12-12): custom office agents persist in the
+ * agents registry file (agents.create/update/delete); agents.files.*
+ * read/write REAL files sandboxed to each agent workspace (built-in:
+ * /api/agent location.directory; custom: <agents dir>/<officeId>);
+ * config.get/set/patch are backed by the adapter-owned config store
+ * (never the real OpenCode config). Deviations from upstream PR45
+ * (hermes-gateway-adapter): no FS tool-loop tools and no system-prompt
+ * assembly from profile/COMPANY.md/workspace-skill files — OpenCode
+ * agents already carry their own system prompts from .opencode/agents
+ * files and use OpenCode's native file tools sandboxed by the OpenCode
+ * server itself; the office file editor uses agents.files.* only.
+ * Custom agents chat via the opencode "build" agent with their
+ * instructions prepended to the first message of a session (POST
+ * /api/session probed fields {agent,title,model} carry no system field,
+ * so the prefix approach is used instead of a per-session system prompt).
  */
 
 const http = require("http");
@@ -199,6 +218,39 @@ function sessionsFilePath() {
   return override;
 }
 
+function defaultAgentsFilePath() {
+  return path.join(os.homedir(), ".hermes", "opencode-adapter-agents.json");
+}
+
+function agentsFilePath() {
+  const override = process.env.OPENCODE_ADAPTER_AGENTS_FILE;
+  return override ? override : defaultAgentsFilePath();
+}
+
+function defaultConfigFilePath() {
+  return path.join(os.homedir(), ".hermes", "opencode-adapter-config.json");
+}
+
+function configFilePath() {
+  const override = process.env.OPENCODE_ADAPTER_CONFIG_FILE;
+  return override ? override : defaultConfigFilePath();
+}
+
+function defaultCustomAgentsDir() {
+  return path.join(os.homedir(), ".hermes", "opencode-agents");
+}
+
+function customAgentsDir() {
+  const override = process.env.OPENCODE_ADAPTER_AGENTS_DIR;
+  return override ? override : defaultCustomAgentsDir();
+}
+
+function customAgentWorkspace(officeId) {
+  return path.join(customAgentsDir(), officeId);
+}
+
+const MAX_AGENT_FILE_BYTES = 256 * 1024;
+
 const MAIN_KEY = "main";
 const DEFAULT_AGENT_OC_ID = "build";
 
@@ -214,7 +266,14 @@ const IMPLEMENTED_METHODS = [
   "chat.history",
   "agent.wait",
   "status",
+  "agents.create",
+  "agents.update",
+  "agents.delete",
+  "agents.files.get",
+  "agents.files.set",
   "config.get",
+  "config.set",
+  "config.patch",
   "skills.status",
   "models.list",
   "exec.approvals.get",
@@ -266,6 +325,11 @@ const activeRuns = new Map();
 const sessionSendChains = new Map();
 /** sessionKey -> {officeAgentId, opencodeAgentId, opencodeSessionId, updatedAt} */
 const sessionsRegistry = new Map();
+/** officeId -> persisted custom agent entry {id,name,role,title,description,instructions,avatarSeed?,createdAt,instructedSessionKeys} */
+const customAgents = new Map();
+let customAgentsLoaded = false;
+/** location.directory from the last successful /api/agent fetch (built-in workspace root). */
+let agentDirectory = "";
 let registryLoaded = false;
 let serverChild = null;
 let serverSpawnPromise = null;
@@ -279,6 +343,9 @@ function _resetStateForTests(options = {}) {
   activeRuns.clear();
   sessionsRegistry.clear();
   sessionSendChains.clear();
+  customAgents.clear();
+  customAgentsLoaded = false;
+  agentDirectory = "";
   warnedNonJsonSessionsFile = false;
   registryLoaded = false;
   configuredCache = null;
@@ -451,6 +518,325 @@ function saveRegistryToDisk() {
     }
     console.warn("[opencode-adapter] Could not save session registry:", sanitizeUpstreamError(err));
   }
+}
+
+
+// ---------------------------------------------------------------------------
+// Shared atomic JSON writes + quarantine (custom agents / config stores)
+// ---------------------------------------------------------------------------
+
+function writeJsonAtomic(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmpFile = `${file}.tmp-${process.pid}-${randomId()}`;
+  try {
+    fs.writeFileSync(tmpFile, JSON.stringify(value, null, 2) + "\n", "utf8");
+    fs.renameSync(tmpFile, file);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+    } catch {}
+    throw err;
+  }
+}
+
+function quarantineCorruptFile(file, label) {
+  let quarantinedTo = null;
+  try {
+    if (fs.existsSync(file)) {
+      quarantinedTo = `${file}.corrupt-${Date.now()}`;
+      fs.renameSync(file, quarantinedTo);
+    }
+  } catch (quarantineErr) {
+    console.warn(`[opencode-adapter] Could not quarantine corrupt ${label}:`, sanitizeUpstreamError(quarantineErr));
+  }
+  return quarantinedTo;
+}
+
+function isPlainObject(value) {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+// ---------------------------------------------------------------------------
+// Custom office agents persistence (~/.hermes/opencode-adapter-agents.json)
+// Custom agents have no OpenCode agent definition: they chat through the
+// opencode "build" agent, with their instructions prepended to the first
+// message of each session (instructedSessionKeys tracks prefixed keys).
+// ---------------------------------------------------------------------------
+
+const CUSTOM_AGENT_ID_RE = /^[A-Za-z0-9-_]+$/;
+
+function normalizeCustomAgentEntry(id, value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const agentId = typeof value.id === "string" && value.id ? value.id : id;
+  if (typeof agentId !== "string" || !CUSTOM_AGENT_ID_RE.test(agentId)) return null;
+  if (typeof value.name !== "string" || !value.name.trim()) return null;
+  const str = (v) => (typeof v === "string" ? v : "");
+  return {
+    id: agentId,
+    name: value.name.trim(),
+    role: str(value.role),
+    title: str(value.title) || str(value.role),
+    description: str(value.description),
+    instructions: str(value.instructions),
+    ...(typeof value.avatarSeed === "string" || typeof value.avatarSeed === "number"
+      ? { avatarSeed: value.avatarSeed }
+      : {}),
+    createdAt:
+      typeof value.createdAt === "number" || typeof value.createdAt === "string" ? value.createdAt : null,
+    instructedSessionKeys: Array.isArray(value.instructedSessionKeys)
+      ? value.instructedSessionKeys.filter((k) => typeof k === "string" && SESSION_KEY_RE.test(k))
+      : [],
+  };
+}
+
+function loadCustomAgentsFromDisk() {
+  if (customAgentsLoaded) return;
+  customAgentsLoaded = true;
+  customAgents.clear();
+  const file = agentsFilePath();
+  try {
+    if (!fs.existsSync(file)) return;
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    const agents = Array.isArray(data) ? data : isPlainObject(data) ? data.agents : null;
+    if (!agents || typeof agents !== "object") {
+      throw new Error("custom agents shape invalid (expected { agents: {...} } or [...])");
+    }
+    const entries = Array.isArray(agents) ? agents.map((a) => [a && a.id, a]) : Object.entries(agents);
+    let dropped = 0;
+    for (const [id, value] of entries) {
+      const normalized = normalizeCustomAgentEntry(id, value);
+      if (!normalized) {
+        dropped += 1;
+        continue;
+      }
+      customAgents.set(normalized.id, normalized);
+    }
+    if (dropped > 0) {
+      console.warn(`[opencode-adapter] Dropped ${dropped} invalid custom agent entr${dropped === 1 ? "y" : "ies"} (id must match ${CUSTOM_AGENT_ID_RE}, name non-empty).`);
+    }
+  } catch (err) {
+    customAgents.clear();
+    const quarantinedTo = quarantineCorruptFile(file, "custom agents registry");
+    console.warn(
+      `[opencode-adapter] Could not load custom agents (starting empty${quarantinedTo ? `; corrupt file quarantined to ${quarantinedTo}` : ""}):`,
+      sanitizeUpstreamError(err)
+    );
+  }
+}
+
+function saveCustomAgentsToDisk() {
+  try {
+    const agents = {};
+    for (const [agentId, entry] of customAgents.entries()) agents[agentId] = entry;
+    writeJsonAtomic(agentsFilePath(), { version: 1, agents });
+    return true;
+  } catch (err) {
+    console.warn("[opencode-adapter] Could not save custom agents:", sanitizeUpstreamError(err));
+    return false;
+  }
+}
+
+function removeCustomAgentWorkspaceDir(officeId) {
+  if (typeof officeId !== "string" || !CUSTOM_AGENT_ID_RE.test(officeId)) return false;
+  const root = path.resolve(customAgentsDir());
+  const target = path.resolve(root, officeId);
+  if (path.dirname(target) !== root || target === root) return false;
+  try {
+    let lst = null;
+    try { lst = fs.lstatSync(target); } catch {}
+    if (lst && lst.isSymbolicLink()) fs.unlinkSync(target);
+    else fs.rmSync(target, { recursive: true, force: true });
+    return true;
+  } catch (err) {
+    console.warn("[opencode-adapter] Could not remove custom agent workspace:", sanitizeUpstreamError(err));
+    return false;
+  }
+}
+
+function customAgentListEntry(entry) {
+  return {
+    id: entry.id,
+    name: entry.name,
+    workspace: customAgentWorkspace(entry.id),
+    identity: { name: entry.name, emoji: "🤖" },
+    role: entry.role,
+    ...(entry.title ? { title: entry.title } : {}),
+    ...(entry.description ? { description: entry.description } : {}),
+  };
+}
+
+function mergedAgentsList(builtinAgents) {
+  loadCustomAgentsFromDisk();
+  const builtinIds = new Set((builtinAgents || []).map((a) => a.id));
+  const customs = [...customAgents.values()]
+    .filter((entry) => !builtinIds.has(entry.id))
+    .map(customAgentListEntry);
+  return [...(builtinAgents || []), ...customs];
+}
+
+function slugForCustomAgent(name) {
+  const slug = String(name)
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-_]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug || "custom-agent";
+}
+
+function uniqueCustomAgentId(base) {
+  const taken = new Set([...customAgents.keys(), ...officeToOc.keys(), ...agentCache.map((a) => a.id)]);
+  let candidate = base;
+  let suffix = 2;
+  while (taken.has(candidate)) {
+    candidate = `${base}-${suffix}`;
+    suffix += 1;
+  }
+  return candidate;
+}
+
+// ---------------------------------------------------------------------------
+// Adapter-owned gateway config store (~/.hermes/opencode-adapter-config.json)
+// Backs config.get/set/patch for the Studio skills-allowlist / overrides /
+// reload-mode flows. Deliberately NOT the real OpenCode config: writing it
+// would change server behavior, and the store must round-trip verbatim.
+// ---------------------------------------------------------------------------
+
+function loadConfigStore() {
+  const file = configFilePath();
+  if (!fs.existsSync(file)) return { exists: false, data: {}, hash: "" };
+  try {
+    const raw = fs.readFileSync(file, "utf8");
+    const data = JSON.parse(raw);
+    if (!isPlainObject(data)) throw new Error("config store shape invalid (expected a JSON object)");
+    return { exists: true, data, hash: createHash("sha256").update(raw).digest("hex").slice(0, 16) };
+  } catch (err) {
+    const quarantinedTo = quarantineCorruptFile(file, "config store");
+    console.warn(
+      `[opencode-adapter] Could not load config store (starting empty${quarantinedTo ? `; corrupt file quarantined to ${quarantinedTo}` : ""}):`,
+      sanitizeUpstreamError(err)
+    );
+    return { exists: false, data: {}, hash: "" };
+  }
+}
+
+function saveConfigStore(data) {
+  const file = configFilePath();
+  writeJsonAtomic(file, data);
+  const raw = fs.readFileSync(file, "utf8");
+  return createHash("sha256").update(raw).digest("hex").slice(0, 16);
+}
+
+function configView(data) {
+  return {
+    gateway: { reload: { mode: "hot" } },
+    opencode: { serverUrl: serverBaseUrl(), adapter: "opencode" },
+    ...data,
+  };
+}
+
+function parseConfigObjectParam(p, method) {
+  if (typeof p.raw === "string") {
+    let parsed;
+    try {
+      parsed = JSON.parse(p.raw);
+    } catch (err) {
+      throw new Error(`Invalid config payload: ${sanitizeUpstreamError(err)}`);
+    }
+    if (!isPlainObject(parsed)) throw new Error("Invalid config payload: expected a JSON object");
+    return parsed;
+  }
+  for (const key of ["config", "file", "patch"]) {
+    if (isPlainObject(p[key])) return p[key];
+  }
+  throw new Error(`${method} requires a config object (raw JSON string, config, or patch)`);
+}
+
+// ---------------------------------------------------------------------------
+// Agent file workspaces (agents.files.get/set on real fs, sandboxed)
+// Built-in workspace: the OpenCode server location.directory from
+// /api/agent. Custom workspace: <agents dir>/<officeId>/ (created on
+// demand). Paths must resolve inside the workspace; absolute paths and
+// ".." escapes are refused. Text only, 256KB cap on read and write.
+// ---------------------------------------------------------------------------
+
+async function resolveAgentWorkspaceForFiles(officeAgentId) {
+  loadCustomAgentsFromDisk();
+  if (customAgents.has(officeAgentId)) {
+    return { workspace: customAgentWorkspace(officeAgentId), custom: true };
+  }
+  try {
+    await fetchOpenCodeAgents({ ensure: false });
+  } catch {}
+  const hit = agentCache.find((a) => a.id === officeAgentId);
+  if (hit) {
+    const workspace = hit.workspace || agentDirectory;
+    return workspace ? { workspace, custom: false } : null;
+  }
+  if (officeToOc.has(officeAgentId)) {
+    return agentDirectory ? { workspace: agentDirectory, custom: false } : null;
+  }
+  return null;
+}
+
+function realpathNearestExisting(targetPath) {
+  let current = path.resolve(targetPath);
+  const remainder = [];
+  for (;;) {
+    try {
+      const realCurrent = fs.realpathSync(current);
+      return remainder.length ? path.join(realCurrent, ...remainder) : realCurrent;
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return path.resolve(targetPath);
+      remainder.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+function isPathWithinRealRoot(realRoot, realTarget) {
+  return realTarget === realRoot || realTarget.startsWith(realRoot + path.sep);
+}
+
+function bareStoredModel(model, modelProvider) {
+  if (typeof model !== "string" || !model) return "";
+  if (modelProvider) return model;
+  return parseModelRefString(model)?.id || model;
+}
+
+function storedModelProvider(model, modelProvider) {
+  if (typeof modelProvider === "string" && modelProvider) return modelProvider;
+  return parseModelRefString(model)?.providerID || "";
+}
+
+function resolveWorkspaceFilePath(workspace, name) {
+  if (typeof name !== "string" || !name.trim()) throw new Error("file name is required");
+  if (path.isAbsolute(name)) throw new Error(`Refusing absolute file path outside the agent workspace: ${name}`);
+  const resolvedWorkspace = path.resolve(workspace);
+  const resolvedTarget = path.resolve(resolvedWorkspace, name);
+  if (resolvedTarget !== resolvedWorkspace && !resolvedTarget.startsWith(resolvedWorkspace + path.sep)) {
+    throw new Error(`Refusing file path outside the agent workspace: ${name}`);
+  }
+  if (resolvedTarget === resolvedWorkspace) {
+    throw new Error(`Refusing the workspace root as a file path: ${name}`);
+  }
+  let lst = null;
+  try { lst = fs.lstatSync(resolvedTarget); } catch {}
+  if (lst && lst.isSymbolicLink()) {
+    throw new Error(`Refusing symlink file path in the agent workspace: ${name}`);
+  }
+  const realWorkspace = realpathNearestExisting(resolvedWorkspace);
+  const realTarget = realpathNearestExisting(resolvedTarget);
+  if (!isPathWithinRealRoot(realWorkspace, realTarget) || realTarget === realWorkspace) {
+    throw new Error(`Refusing file path outside the agent workspace: ${name}`);
+  }
+  return resolvedTarget;
+}
+
+function fileHandlerError(id, err) {
+  const message = sanitizeUpstreamError(err);
+  const code = /Refusing|file name is required|exceeds/.test(message) ? "invalid_params" : "internal_error";
+  return resErr(id, code, message);
 }
 
 // ---------------------------------------------------------------------------
@@ -817,7 +1203,8 @@ async function fetchOpenCodeAgents(options = {}) {
   const directory =
     data && !Array.isArray(data) && data.location && typeof data.location.directory === "string"
       ? data.location.directory
-      : process.cwd();
+      : "";
+  agentDirectory = directory;
   agentCache = mapOpenCodeAgents(raw, directory);
   return agentCache;
 }
@@ -1126,7 +1513,7 @@ async function handleMethod(method, params, id, sendEvent) {
   switch (method) {
     case "agents.list": {
       try {
-        const agents = await fetchOpenCodeAgents();
+        const agents = mergedAgentsList(await fetchOpenCodeAgents());
         const defaultId = ocToOffice.get(DEFAULT_AGENT_OC_ID) || agents[0]?.id || DEFAULT_AGENT_OC_ID;
         return resOk(id, { defaultId, mainKey: MAIN_KEY, agents });
       } catch (err) {
@@ -1134,9 +1521,171 @@ async function handleMethod(method, params, id, sendEvent) {
       }
     }
 
+
+    case "agents.create": {
+      try {
+        await fetchOpenCodeAgents({ ensure: false });
+      } catch {}
+      loadCustomAgentsFromDisk();
+      const name = typeof p.name === "string" && p.name.trim() ? p.name.trim() : "Custom Agent";
+      const role = typeof p.role === "string" ? p.role.trim() : "";
+      const title = typeof p.title === "string" && p.title.trim() ? p.title.trim() : role;
+      const description = typeof p.description === "string" ? p.description.trim() : "";
+      const instructions =
+        typeof p.instructions === "string"
+          ? p.instructions
+          : typeof p.systemPrompt === "string"
+            ? p.systemPrompt
+            : "";
+      const agentId = uniqueCustomAgentId(slugForCustomAgent(name));
+      const entry = {
+        id: agentId,
+        name,
+        role,
+        title,
+        description,
+        instructions,
+        ...(p.avatarSeed !== undefined ? { avatarSeed: p.avatarSeed } : {}),
+        createdAt: new Date().toISOString(),
+        instructedSessionKeys: [],
+      };
+      customAgents.set(agentId, entry);
+      if (!saveCustomAgentsToDisk()) {
+        customAgents.delete(agentId);
+        return resErr(id, "internal_error", "Could not persist custom agent");
+      }
+      try {
+        fs.mkdirSync(customAgentWorkspace(agentId), { recursive: true });
+      } catch {}
+      return resOk(id, { agentId, name, workspace: customAgentWorkspace(agentId), role, title });
+    }
+
+    case "agents.update": {
+      loadCustomAgentsFromDisk();
+      const agentId = typeof p.agentId === "string" ? p.agentId.trim() : "";
+      const entry = agentId ? customAgents.get(agentId) : null;
+      if (!entry) {
+        try {
+          await fetchOpenCodeAgents({ ensure: false });
+        } catch {}
+        if (agentId && (officeToOc.has(agentId) || agentCache.some((a) => a.id === agentId))) {
+          return resErr(
+            id,
+            "unsupported_method",
+            `Built-in OpenCode agent ${agentId} cannot be updated from the office (it is defined by the OpenCode server).`
+          );
+        }
+        return resErr(id, "not_found", `Agent ${agentId} not found`);
+      }
+      const entrySnapshot = { ...entry, instructedSessionKeys: [...(entry.instructedSessionKeys || [])] };
+      if (typeof p.name === "string" && p.name.trim()) entry.name = p.name.trim();
+      if (typeof p.role === "string") entry.role = p.role.trim();
+      if (typeof p.title === "string") entry.title = p.title.trim();
+      else if (typeof p.role === "string") entry.title = entry.role;
+      if (typeof p.description === "string") entry.description = p.description.trim();
+      if (typeof p.instructions === "string") entry.instructions = p.instructions;
+      else if (typeof p.systemPrompt === "string") entry.instructions = p.systemPrompt;
+      if (p.avatarSeed !== undefined) entry.avatarSeed = p.avatarSeed;
+      const nextInstructions =
+        typeof p.instructions === "string"
+          ? p.instructions
+          : typeof p.systemPrompt === "string"
+            ? p.systemPrompt
+            : null;
+      if (nextInstructions !== null && nextInstructions !== entrySnapshot.instructions) {
+        entry.instructedSessionKeys = [];
+      }
+      if (!saveCustomAgentsToDisk()) {
+        for (const key of Object.keys(entry)) {
+          if (!(key in entrySnapshot)) delete entry[key];
+        }
+        Object.assign(entry, entrySnapshot);
+        return resErr(id, "internal_error", "Could not persist custom agent update");
+      }
+      return resOk(id, { ok: true, removedBindings: 0 });
+    }
+
+    case "agents.delete": {
+      loadCustomAgentsFromDisk();
+      const agentId = typeof p.agentId === "string" ? p.agentId.trim() : "";
+      if (agentId && customAgents.has(agentId)) {
+        const deletedEntry = customAgents.get(agentId);
+        customAgents.delete(agentId);
+        if (!saveCustomAgentsToDisk()) {
+          customAgents.set(agentId, deletedEntry);
+          return resErr(id, "internal_error", "Could not persist custom agent deletion");
+        }
+        removeCustomAgentWorkspaceDir(agentId);
+        loadRegistryFromDisk();
+        const key = sessionKeyFor(agentId);
+        if (sessionsRegistry.delete(key)) saveRegistryToDisk();
+        sessionSettings.delete(key);
+        return resOk(id, { ok: true, removedBindings: 0 });
+      }
+      try {
+        await fetchOpenCodeAgents({ ensure: false });
+      } catch {}
+      if (agentId && (officeToOc.has(agentId) || agentCache.some((a) => a.id === agentId))) {
+        return resErr(
+          id,
+          "unsupported_method",
+          `Built-in OpenCode agent ${agentId} cannot be deleted from the office (it is defined by the OpenCode server).`
+        );
+      }
+      return resErr(id, "not_found", `Agent ${agentId} not found`);
+    }
+
+    case "agents.files.get": {
+      const agentId =
+        typeof p.agentId === "string" && p.agentId.trim() ? p.agentId.trim() : defaultOfficeAgentId();
+      try {
+        const resolved = await resolveAgentWorkspaceForFiles(agentId);
+        if (!resolved) return resErr(id, "not_found", `Agent ${agentId} not found`);
+        const target = resolveWorkspaceFilePath(resolved.workspace, typeof p.name === "string" ? p.name : "");
+        if (!fs.existsSync(target)) return resOk(id, { file: { missing: true } });
+        const stat = fs.statSync(target);
+        if (!stat.isFile()) {
+          return resErr(id, "invalid_params", `Refusing to read a non-file path: ${String(p.name)}`);
+        }
+        if (stat.size > MAX_AGENT_FILE_BYTES) {
+          return resErr(
+            id,
+            "invalid_params",
+            `Agent file exceeds the ${MAX_AGENT_FILE_BYTES}-byte cap: ${String(p.name)}`
+          );
+        }
+        return resOk(id, { file: { content: fs.readFileSync(target, "utf8") } });
+      } catch (err) {
+        return fileHandlerError(id, err);
+      }
+    }
+
+    case "agents.files.set": {
+      const agentId =
+        typeof p.agentId === "string" && p.agentId.trim() ? p.agentId.trim() : defaultOfficeAgentId();
+      try {
+        const resolved = await resolveAgentWorkspaceForFiles(agentId);
+        if (!resolved) return resErr(id, "not_found", `Agent ${agentId} not found`);
+        const target = resolveWorkspaceFilePath(resolved.workspace, typeof p.name === "string" ? p.name : "");
+        const content = typeof p.content === "string" ? p.content : "";
+        if (Buffer.byteLength(content, "utf8") > MAX_AGENT_FILE_BYTES) {
+          return resErr(
+            id,
+            "invalid_params",
+            `Agent file exceeds the ${MAX_AGENT_FILE_BYTES}-byte cap: ${String(p.name)}`
+          );
+        }
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, content, "utf8");
+        return resOk(id, {});
+      } catch (err) {
+        return fileHandlerError(id, err);
+      }
+    }
+
     case "sessions.list": {
       try {
-        const agents = await fetchOpenCodeAgents();
+        const agents = mergedAgentsList(await fetchOpenCodeAgents());
         loadRegistryFromDisk();
         let fallbackModel = "";
         let fallbackProvider = "opencode";
@@ -1151,15 +1700,19 @@ async function handleMethod(method, params, id, sendEvent) {
           const key = sessionKeyFor(agent.id);
           const entry = sessionsRegistry.get(key);
           const settings = sessionSettings.get(key) || {};
-          const ref = parseModelRefString(settings.model);
+          const bareModel = settings.model
+            ? bareStoredModel(settings.model, settings.modelProvider)
+            : fallbackModel;
           return {
             key,
             agentId: agent.id,
             updatedAt: entry?.updatedAt ?? null,
             displayName: "Main",
             origin: { label: agent.name, provider: "opencode" },
-            model: settings.model || fallbackModel,
-            modelProvider: ref?.providerID || fallbackProvider,
+            model: bareModel,
+            modelProvider: settings.model
+              ? storedModelProvider(settings.model, settings.modelProvider) || fallbackProvider
+              : fallbackProvider,
           };
         });
         return resOk(id, { sessions });
@@ -1181,8 +1734,16 @@ async function handleMethod(method, params, id, sendEvent) {
       const previews = [];
       for (const key of keys) {
         const entry = sessionsRegistry.get(key);
+        const settingsEntry = sessionSettings.get(key);
+        const settingsModel = settingsEntry?.model;
+        let settingsModelField = {};
+        if (typeof settingsModel === "string" && settingsModel) {
+          const bare = bareStoredModel(settingsModel, settingsEntry?.modelProvider);
+          const provider = storedModelProvider(settingsModel, settingsEntry?.modelProvider);
+          settingsModelField = { model: provider ? `${provider}/${bare}` : bare };
+        }
         if (!entry) {
-          previews.push({ key, status: "empty", items: [] });
+          previews.push({ key, status: "empty", items: [], ...settingsModelField });
           continue;
         }
         let raw;
@@ -1192,15 +1753,30 @@ async function handleMethod(method, params, id, sendEvent) {
           return resErr(id, "internal_error", sanitizeUpstreamError(err));
         }
         const history = mapOpenCodeMessages(raw);
+        // Current session model for the UI: the office-side settings model
+        // wins; otherwise derive it from the latest assistant message's
+        // OpenCode model ref (raw messages are newest-first).
+        let modelField = settingsModelField;
+        if (!modelField.model) {
+          const assistantWithModel = raw.find(
+            (m) => m && m.type === "assistant" && m.model && (typeof m.model === "string" || m.model.id)
+          );
+          if (assistantWithModel) {
+            const ref = assistantWithModel.model;
+            const modelString =
+              typeof ref === "string" ? ref : ref.providerID ? `${ref.providerID}/${ref.id}` : ref.id;
+            if (modelString) modelField = { model: modelString };
+          }
+        }
         if (history.length === 0) {
-          previews.push({ key, status: "empty", items: [] });
+          previews.push({ key, status: "empty", items: [], ...modelField });
         } else {
           const items = history.slice(-limit).map((msg) => ({
             role: msg.role === "assistant" ? "assistant" : "user",
             text: String(msg.content || "").slice(0, maxChars),
             timestamp: Date.now(),
           }));
-          previews.push({ key, status: "ok", items });
+          previews.push({ key, status: "ok", items, ...modelField });
         }
       }
       return resOk(id, { ts: Date.now(), previews });
@@ -1241,18 +1817,19 @@ async function handleMethod(method, params, id, sendEvent) {
       const current = sessionSettings.get(key) || {};
       const next = { ...current };
       if (hasModel) {
-        next.model = p.model;
+        next.model = modelRef.id;
         next.modelProvider = modelRef.providerID;
       }
       if (p.thinkingLevel !== undefined) next.thinkingLevel = p.thinkingLevel;
       sessionSettings.set(key, next);
 
-      const resolvedProvider = next.modelProvider || parseModelRefString(next.model)?.providerID || "";
+      const resolvedProvider = storedModelProvider(next.model, next.modelProvider);
+      const resolvedModel = bareStoredModel(typeof next.model === "string" ? next.model : "", next.modelProvider);
       return resOk(id, {
         ok: true,
         key,
         entry: { thinkingLevel: next.thinkingLevel },
-        resolved: { model: typeof next.model === "string" ? next.model : "", modelProvider: resolvedProvider },
+        resolved: { model: resolvedModel, modelProvider: resolvedProvider },
       });
     }
 
@@ -1271,6 +1848,17 @@ async function handleMethod(method, params, id, sendEvent) {
         }
         sessionsRegistry.delete(key);
         saveRegistryToDisk();
+      }
+      loadCustomAgentsFromDisk();
+      const resetOfficeId = officeAgentIdFromSessionKey(key);
+      const resetCustomEntry = resetOfficeId ? customAgents.get(resetOfficeId) : null;
+      if (resetCustomEntry && resetCustomEntry.instructedSessionKeys.includes(key)) {
+        const priorKeys = [...resetCustomEntry.instructedSessionKeys];
+        resetCustomEntry.instructedSessionKeys = resetCustomEntry.instructedSessionKeys.filter((k) => k !== key);
+        if (!saveCustomAgentsToDisk()) {
+          resetCustomEntry.instructedSessionKeys = priorKeys;
+          return resErr(id, "internal_error", "Could not persist custom agent session reset");
+        }
       }
       sessionSettings.delete(key);
       return resOk(id, { ok: true });
@@ -1349,16 +1937,19 @@ async function handleMethod(method, params, id, sendEvent) {
         };
         try {
           await ensureOpenCodeServer();
+          loadCustomAgentsFromDisk();
+          const customEntry = customAgents.get(officeAgentId) || null;
           try {
             await fetchOpenCodeAgents({ ensure: false });
           } catch {
-            if (!ocToOffice.size) throw new Error("OpenCode agent directory unavailable");
+            if (!ocToOffice.size && !customEntry) throw new Error("OpenCode agent directory unavailable");
           }
           if (aborted) {
             emitChat("aborted", {});
             return;
           }
-          const opencodeAgentId = officeToOc.get(officeAgentId);
+          let opencodeAgentId = officeToOc.get(officeAgentId);
+          if (!opencodeAgentId && customEntry) opencodeAgentId = DEFAULT_AGENT_OC_ID;
           if (!opencodeAgentId) {
             emitChat("error", { errorMessage: `Agent ${officeAgentId} not found` });
             return;
@@ -1366,7 +1957,11 @@ async function handleMethod(method, params, id, sendEvent) {
           const settings = sessionSettings.get(sessionKey) || {};
           let modelRef = null;
           if (settings.model) {
-            modelRef = await resolveModelRef(settings.model);
+            const bareSettingsModel = bareStoredModel(settings.model, settings.modelProvider);
+            const qualifiedSettingsModel = settings.modelProvider
+              ? `${settings.modelProvider}/${bareSettingsModel}`
+              : settings.model;
+            modelRef = await resolveModelRef(qualifiedSettingsModel);
             // Unresolvable UI-selected model, or one on a provider that is
             // not configured on this instance: proceed silently with the
             // OpenCode server default (modelRef stays null, so no
@@ -1403,10 +1998,22 @@ async function handleMethod(method, params, id, sendEvent) {
             emitChat("aborted", {});
             return;
           }
+          let textToSend = message;
+          let instructionsPrefixed = false;
+          const customInstructions =
+            customEntry && typeof customEntry.instructions === "string" ? customEntry.instructions : "";
+          if (
+            customEntry &&
+            customInstructions.trim() &&
+            !customEntry.instructedSessionKeys.includes(sessionKey)
+          ) {
+            textToSend = `[Custom agent instructions]\n${customInstructions}\n\n---\n${message}`;
+            instructionsPrefixed = true;
+          }
           const prompt = () =>
             ocFetch(`/api/session/${encodeURIComponent(opencodeSessionId)}/prompt`, {
               method: "POST",
-              body: { text: message },
+              body: { text: textToSend },
             });
           try {
             await prompt();
@@ -1426,9 +2033,26 @@ async function handleMethod(method, params, id, sendEvent) {
                 emitChat("aborted", {});
                 return;
               }
+              if (customEntry && customInstructions.trim()) {
+                // The recreated session has never seen the instructions.
+                textToSend = `[Custom agent instructions]\n${customInstructions}\n\n---\n${message}`;
+                instructionsPrefixed = true;
+              }
               await prompt();
             } else {
               throw err;
+            }
+          }
+          if (instructionsPrefixed && customEntry) {
+            const alreadyMarked = customEntry.instructedSessionKeys.includes(sessionKey);
+            if (!alreadyMarked) {
+              customEntry.instructedSessionKeys.push(sessionKey);
+            }
+            if (!saveCustomAgentsToDisk()) {
+              if (!alreadyMarked) {
+                customEntry.instructedSessionKeys = customEntry.instructedSessionKeys.filter((k) => k !== sessionKey);
+              }
+              throw new Error("Could not persist custom agent instructions");
             }
           }
           if (aborted) {
@@ -1569,14 +2193,18 @@ async function handleMethod(method, params, id, sendEvent) {
 
     case "status": {
       loadRegistryFromDisk();
+      loadCustomAgentsFromDisk();
       const recent = [...sessionsRegistry.entries()].map(([key, entry]) => ({
         key,
         updatedAt: entry.updatedAt ?? Date.now(),
       }));
-      const agentIds =
-        agentCache.length > 0
-          ? agentCache.map((a) => a.id)
-          : [...new Set([...sessionsRegistry.values()].map((e) => e.officeAgentId).filter(Boolean))];
+      const agentIds = [
+        ...new Set([
+          ...agentCache.map((a) => a.id),
+          ...customAgents.keys(),
+          ...[...sessionsRegistry.values()].map((e) => e.officeAgentId).filter(Boolean),
+        ]),
+      ];
       return resOk(id, {
         sessions: {
           recent,
@@ -1589,24 +2217,70 @@ async function handleMethod(method, params, id, sendEvent) {
     }
 
     case "config.get": {
-      const configPath = path.join(process.cwd(), ".opencode", "opencode.jsonc");
-      const exists = fs.existsSync(configPath);
-      let hash = "";
-      if (exists) {
-        try {
-          hash = createHash("sha256").update(fs.readFileSync(configPath)).digest("hex").slice(0, 16);
-        } catch {
-          hash = "";
-        }
+      const store = loadConfigStore();
+      return resOk(id, {
+        config: configView(store.data),
+        file: store.data,
+        hash: store.hash,
+        exists: store.exists,
+        path: configFilePath(),
+      });
+    }
+
+    case "config.set": {
+      let next;
+      try {
+        next = parseConfigObjectParam(p, "config.set");
+      } catch (err) {
+        return resErr(id, "invalid_params", sanitizeUpstreamError(err));
+      }
+      const store = loadConfigStore();
+      if (typeof p.baseHash === "string" && p.baseHash && p.baseHash !== store.hash) {
+        return resErr(id, "conflict", "config changed since last load; re-run config.get and retry");
+      }
+      let hash;
+      try {
+        hash = saveConfigStore(next);
+      } catch (err) {
+        return resErr(id, "internal_error", sanitizeUpstreamError(err));
       }
       return resOk(id, {
-        config: {
-          gateway: { reload: { mode: "hot" } },
-          opencode: { serverUrl: serverBaseUrl(), adapter: "opencode" },
-        },
         hash,
-        exists,
-        path: configPath,
+        exists: true,
+        path: configFilePath(),
+        config: configView(next),
+        file: next,
+      });
+    }
+
+    case "config.patch": {
+      let patch;
+      try {
+        patch = parseConfigObjectParam(p, "config.patch");
+      } catch (err) {
+        return resErr(id, "invalid_params", sanitizeUpstreamError(err));
+      }
+      const store = loadConfigStore();
+      if (typeof p.baseHash === "string" && p.baseHash && p.baseHash !== store.hash) {
+        return resErr(id, "conflict", "config changed since last load; re-run config.get and retry");
+      }
+      const next = { ...store.data };
+      for (const [patchKey, patchValue] of Object.entries(patch)) {
+        if (patchValue === null) delete next[patchKey];
+        else next[patchKey] = patchValue;
+      }
+      let hash;
+      try {
+        hash = saveConfigStore(next);
+      } catch (err) {
+        return resErr(id, "internal_error", sanitizeUpstreamError(err));
+      }
+      return resOk(id, {
+        hash,
+        exists: true,
+        path: configFilePath(),
+        config: configView(next),
+        file: next,
       });
     }
 
@@ -1674,9 +2348,13 @@ async function handleMethod(method, params, id, sendEvent) {
 async function buildHelloOk() {
   let agents = [];
   try {
-    agents = await fetchOpenCodeAgents({ ensure: false });
+    agents = mergedAgentsList(await fetchOpenCodeAgents({ ensure: false }));
   } catch {
-    agents = [];
+    try {
+      agents = mergedAgentsList([]);
+    } catch {
+      agents = [];
+    }
   }
   const defaultId = ocToOffice.get(DEFAULT_AGENT_OC_ID) || agents[0]?.id || DEFAULT_AGENT_OC_ID;
   return {
@@ -1712,6 +2390,7 @@ async function startAdapter() {
   // CR-11: .env loading happens only on this startup path.
   applyRuntimeEnv();
   loadRegistryFromDisk();
+  loadCustomAgentsFromDisk();
 
   const killAndExit = () => {
     const settled = killServerChild();
@@ -1830,6 +2509,10 @@ module.exports = {
   _internals: {
     ocFetch,
     sessionsFilePath,
+    agentsFilePath,
+    configFilePath,
+    customAgentsDir,
+    customAgentWorkspace,
     isLoopbackHostname,
     isAllowedWsOrigin,
     isWellFormedSessionKey,
@@ -1841,5 +2524,12 @@ module.exports = {
     getConfiguredProviders,
     resolveModelRef,
     filterModelsToConfigured,
+    resolveWorkspaceFilePath,
+    resolveAgentWorkspaceForFiles,
+    saveCustomAgentsToDisk,
+    removeCustomAgentWorkspaceDir,
+    realpathNearestExisting,
+    bareStoredModel,
+    storedModelProvider,
   },
 };

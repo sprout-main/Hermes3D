@@ -12,6 +12,7 @@
 ### Changed
 
 - Custom-runtime proxy caps/timeout: 1 MiB max request body, 5 MiB max streaming response, 30s upstream timeout (`src/app/api/runtime/custom/route.ts`).
+- Office audio + voice synthesis bypass (non-breaking): chatter murmur removed from `RetroOffice3D` and booth audio short-circuited to null (PR46 equivalent; `getBoothAudioContext` at `src/features/retro-office/RetroOffice3D.tsx:3916` returns null at `:3917`), silencing phone/text key tones, ring, and booth voice. Voice replies are ElevenLabs-only (no MiniMax): with no `ELEVENLABS_API_KEY`, `synthesizeWithElevenLabs` (`src/lib/voiceReply/provider.ts:32`) returns null before any fetch, the route maps null to 204 (`src/app/api/office/voice/reply/route.ts:37`), and the hook silently skips (`src/hooks/useVoiceReplyPlayback.ts:191`) with preview/unlock now respecting `enabled`. The ElevenLabs path is unchanged when a key is present and voice replies are enabled.
 
 ### Added
 
@@ -33,11 +34,15 @@
 
 - OpenCode backend mode: first-class `opencode` Studio backend (adapterType + WS chat) via `npm run opencode-adapter`, with auto-seeded hierarchy profiles for firm agents in the editor and department seating.
 - Firm model policy: one Studio setting (`gateway.firmModel`) defaults every OpenCode-mode agent session to the same model (explicit configured per-session choice still wins); spawn packets carry lead-chosen model overrides applied to spawned agents.
+- OpenCode adapter persistence suite (PR45 equivalents, supersedes the v1 OpenCode limitations above where they conflict): `IMPLEMENTED_METHODS` now lists 21 methods (`server/opencode-adapter.js:258`) — custom agents persist via `agents.create`/`update`/`delete` (registry file, env `OPENCODE_ADAPTER_AGENTS_FILE`; built-in update/delete `unsupported_method`, unknown `not_found`), `agents.files.get`/`set` read/write real workspace-sandboxed files under a 256 KiB cap (`MAX_AGENT_FILE_BYTES` at `:252`), and `config.get`/`set`/`patch` use an adapter-owned store (never the real OpenCode config). Deviations: no FS tool-loop tools or profile/`COMPANY.md`/skill prompt assembly (OpenCode agents carry their own prompts and native file tools); custom agents chat via `build` with instructions prepended to the first message only. Atomic writes + corrupt-file quarantine (`writeJsonAtomic` at `:528`, `quarantineCorruptFile` at `:542`). Non-breaking.
+- Hermes adapter persistence + prompt assembly (PR45 equivalents, adapted): workspace-sandboxed `FS_TOOLS` (`server/hermes-gateway-adapter.js:215`) and `buildAgentSystemPrompt` (`:339`) assembling profile files + `COMPANY.md` + workspace skills within a 60000-char budget (`:305`), with agents/agent-files/gateway-config persisted atomically to `~/.hermes/hermes3d-*.json` (`:496`-`:498`; config deliberately not the real `~/.hermes/config.json`). Deviation: no chat-language rule is appended (`:300`-`:302`). Non-breaking.
+
 ### Fixed
 
 - Studio settings writes are atomic (temp file + rename) and corrupt settings files are quarantined with defaults returned (`src/lib/studio/settings-store.ts`).
 - `hermes-agent` profile now round-trips through settings normalization/merge instead of being dropped (`src/lib/studio/settings.ts`).
 - Color semantics guard: raw amber hue utilities removed from `GatewayConnectScreen.tsx` (`src/features/agents/components/GatewayConnectScreen.tsx`).
+- Model/thinking selector in the office chat no longer resets on re-hydration: `OfficeScreen` `onModelChange`/`onThinkingChange` (`src/features/office/screens/OfficeScreen.tsx:6045` / `:6056`) now call `applySessionSettingMutation` (`:6046` / `:6057`) — optimistic update + `sessions.patch` + rollback — instead of local dispatch only, which the adapter's fallback-model hydration overwrote. `AgentChatPanel` also strips a double-prefixed `provider/provider/id` value to the canonical composite when the stripped value matches a known option (`src/features/agents/components/AgentChatPanel.tsx:1498`-`:1509`).
 
 ## [0.1.4] - 2026-04-23
 

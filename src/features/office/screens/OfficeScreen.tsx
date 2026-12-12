@@ -120,6 +120,7 @@ import {
   TRANSCRIPT_V2_ENABLED,
   logTranscriptDebugMetric,
 } from "@/features/agents/state/transcript";
+import { applySessionSettingMutation } from "@/features/agents/state/sessionSettingsMutations";
 import {
   buildGatewayModelChoices,
   type GatewayModelChoice,
@@ -6041,20 +6042,28 @@ export function OfficeScreen({
                   onNewSession={() =>
                     chatController.handleNewSession(focusedChatAgent.agentId)
                   }
-                  onModelChange={(value) =>
-                    dispatch({
-                      type: "updateAgent",
+                  onModelChange={(value) => {
+                    void applySessionSettingMutation({
+                      agents: stateRef.current.agents,
+                      dispatch,
+                      client: provider.client,
                       agentId: focusedChatAgent.agentId,
-                      patch: { model: value ?? undefined },
-                    })
-                  }
-                  onThinkingChange={(value) =>
-                    dispatch({
-                      type: "updateAgent",
+                      sessionKey: focusedChatAgent.sessionKey,
+                      field: "model",
+                      value,
+                    });
+                  }}
+                  onThinkingChange={(value) => {
+                    void applySessionSettingMutation({
+                      agents: stateRef.current.agents,
+                      dispatch,
+                      client: provider.client,
                       agentId: focusedChatAgent.agentId,
-                      patch: { thinkingLevel: value ?? undefined },
-                    })
-                  }
+                      sessionKey: focusedChatAgent.sessionKey,
+                      field: "thinkingLevel",
+                      value,
+                    });
+                  }}
                   onDraftChange={(value) =>
                     chatController.handleDraftChange(
                       focusedChatAgent.agentId,

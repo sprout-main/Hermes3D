@@ -1492,7 +1492,22 @@ export const AgentChatPanel = ({
       }),
     [models]
   );
-  const modelValue = agent.model ?? "";
+  const rawModelValue = agent.model ?? "";
+  // The OpenCode adapter returns an already-composite "provider/id" in
+  // sessions.list/sessions.patch (model field plus a separate provider),
+  // which downstream joins can double-prefix to "provider/provider/id".
+  // If the stripped value matches a known option, prefer it so the
+  // selector shows (and re-sends) the canonical composite.
+  const strippedModelValue =
+    rawModelValue.includes("/")
+      ? rawModelValue.slice(rawModelValue.indexOf("/") + 1)
+      : "";
+  const modelValue =
+    strippedModelValue &&
+    !modelOptions.some((option) => option.value === rawModelValue) &&
+    modelOptions.some((option) => option.value === strippedModelValue)
+      ? strippedModelValue
+      : rawModelValue;
   const modelOptionsWithFallback =
     modelValue && !modelOptions.some((option) => option.value === modelValue)
       ? [{ value: modelValue, label: modelValue, reasoning: undefined }, ...modelOptions]

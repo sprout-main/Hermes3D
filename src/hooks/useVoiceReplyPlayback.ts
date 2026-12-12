@@ -77,7 +77,7 @@ export const useVoiceReplyPlayback = (params: {
   }, [releaseAudio]);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (typeof window === "undefined" || !enabled) return;
     const unlockAudio = () => {
       const context = getAudioContext();
       if (!context || context.state !== "suspended") return;
@@ -91,7 +91,7 @@ export const useVoiceReplyPlayback = (params: {
       window.removeEventListener("pointerdown", unlockAudio, true);
       window.removeEventListener("keydown", unlockAudio, true);
     };
-  }, [getAudioContext]);
+  }, [enabled, getAudioContext]);
 
   const playBlob = useCallback(
     async (blob: Blob, generation: number) => {
@@ -188,6 +188,10 @@ export const useVoiceReplyPlayback = (params: {
         }),
         signal,
       });
+      if (response.status === 204) {
+        // Synthesis unavailable (no API key): silent skip, nothing to play.
+        return null;
+      }
       if (!response.ok) {
         const body = (await response.json().catch(() => null)) as
           | { error?: string }
@@ -216,12 +220,19 @@ export const useVoiceReplyPlayback = (params: {
         try {
           const blob = await requestAudio(nextRequest, controller.signal);
           abortRef.current = null;
+          if (!blob) continue;
           await playBlob(blob, generation);
         } catch (error) {
           abortRef.current = null;
           if (
             error instanceof DOMException &&
             (error.name === "AbortError" || error.name === "NotAllowedError")
+          ) {
+            continue;
+          }
+          if (
+            error instanceof Error &&
+            error.message.includes("Missing ELEVENLABS_API_KEY")
           ) {
             continue;
           }
@@ -252,7 +263,7 @@ export const useVoiceReplyPlayback = (params: {
   const preview = useCallback(
     async (request: VoiceReplyPlaybackRequest) => {
       const text = normalizeVoiceReplyText(request.text);
-      if (!text) return;
+      if (!text || !enabled) return;
       stop();
       const generation = generationRef.current;
       const controller = new AbortController();
@@ -268,6 +279,7 @@ export const useVoiceReplyPlayback = (params: {
           controller.signal
         );
         abortRef.current = null;
+        if (!blob) return;
         await playBlob(blob, generation);
       } catch (error) {
         abortRef.current = null;
@@ -277,10 +289,16 @@ export const useVoiceReplyPlayback = (params: {
         ) {
           return;
         }
+        if (
+          error instanceof Error &&
+          error.message.includes("Missing ELEVENLABS_API_KEY")
+        ) {
+          return;
+        }
         console.error("Failed to preview voice reply.", error);
       }
     },
-    [playBlob, provider, requestAudio, speed, stop, voiceId]
+    [enabled, playBlob, provider, requestAudio, speed, stop, voiceId]
   );
 
   useEffect(() => {

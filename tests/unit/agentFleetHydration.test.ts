@@ -254,4 +254,78 @@ describe("hydrateAgentFleetFromGateway", () => {
     );
   });
 
+  it("preview composite model seeds agent patch model, keeping sessions.list bare path", async () => {
+    const gatewayUrl = "ws://localhost:18789";
+    const call = vi.fn(async (method: string, params: unknown) => {
+      if (method === "config.get") {
+        return { hash: "hash-1", config: { agents: { defaults: { model: "openai/gpt-5" }, list: [] } } };
+      }
+      if (method === "agents.list") {
+        return {
+          defaultId: "agent-1",
+          mainKey: "main",
+          agents: [
+            { id: "agent-1", name: "One" },
+            { id: "agent-2", name: "Two" },
+          ],
+        };
+      }
+      if (method === "agents.files.get") {
+        return { workspace: "/tmp/ws", file: { missing: true } };
+      }
+      if (method === "exec.approvals.get") return { file: { agents: {} } };
+      if (method === "sessions.list") {
+        const { agentId, search } = params as Record<string, unknown>;
+        return {
+          sessions: [
+            {
+              key: search,
+              updatedAt: 1,
+              modelProvider: "openai",
+              model: agentId === "agent-2" ? "gpt-5" : "gpt-4.1",
+            },
+          ],
+        };
+      }
+      if (method === "status") return { sessions: { recent: [], byAgent: [] } };
+      if (method === "sessions.preview") {
+        return {
+          ts: 1,
+          previews: [
+            {
+              key: "agent:agent-1:main",
+              status: "ok",
+              model: "openai/openai/gpt-5",
+              items: [{ role: "assistant", text: "one", timestamp: "2026-02-10T00:00:00Z" }],
+            },
+            {
+              key: "agent:agent-2:main",
+              status: "empty",
+              model: "openai/gpt-5-mini",
+              items: [],
+            },
+          ],
+        };
+      }
+      throw new Error(`Unhandled method: ${method}`);
+    });
+
+    const result = await hydrateAgentFleetFromGateway({
+      client: { call },
+      gatewayUrl,
+      cachedConfigSnapshot: null,
+      loadStudioSettings: async () => null,
+      isDisconnectLikeError: () => false,
+    });
+
+    // sessions.list bare id + provider still seeds the composite seed model.
+    expect(result.seeds[0]?.model).toBe("openai/gpt-4.1");
+    expect(result.seeds[1]?.model).toBe("openai/gpt-5");
+    const patchByAgentId = new Map(result.summaryPatches.map((entry) => [entry.agentId, entry.patch]));
+    // Double-prefixed preview composite strips one repeated provider (AgentChatPanel logic).
+    expect(patchByAgentId.get("agent-1")?.model).toBe("openai/gpt-5");
+    // Single composite preview seeds the patch model even with no items.
+    expect(patchByAgentId.get("agent-2")?.model).toBe("openai/gpt-5-mini");
+  });
+
 });

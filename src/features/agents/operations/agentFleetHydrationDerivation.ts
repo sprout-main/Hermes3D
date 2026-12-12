@@ -304,6 +304,7 @@ export const deriveHydrateAgentFleetResult = (
         agentId: seed.agentId,
         sessionKey: seed.sessionKey,
         status: "idle",
+        model: seed.model,
       });
     }
     const sessionKeys = Array.from(

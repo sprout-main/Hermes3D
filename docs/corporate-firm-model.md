@@ -482,6 +482,39 @@ reply (`snapshotAssistantId` at `:1155`/`:1158`, stale guard at
 unresolvable model with no fabricated resolved model (`:986`/`:990`).
 Hello events are now `chat`/`presence` only (`:1421`).
 
+Adapter persistence suites (2026-12-12, supersedes the v1 limitations list
+above where they conflict — "only 13 methods" and
+`agents.create`/`files.*`/`config.set`/`patch` returning
+`unsupported_method` in OpenCode mode):
+
+- **OpenCode adapter** (`server/opencode-adapter.js`): 21 implemented
+  methods now (`IMPLEMENTED_METHODS` at `:258`), adding
+  `agents.create`/`update`/`delete`, `agents.files.get`/`set`,
+  `config.set`/`patch`, and `exec.approvals.get`. Custom agents persist
+  in an adapter registry (`~/.hermes/opencode-adapter-agents.json`, env
+  override `OPENCODE_ADAPTER_AGENTS_FILE`); built-in update/delete return
+  `unsupported_method`, unknown ids `not_found`. `agents.files.*` work on
+  real files sandboxed to each agent workspace under a 256 KiB cap
+  (`MAX_AGENT_FILE_BYTES` at `:252`). `config.*` is backed by an
+  adapter-owned store (`~/.hermes/opencode-adapter-config.json`) — never
+  the real OpenCode config. Deviations from upstream PR45: no FS tool-loop
+  tools and no profile/`COMPANY.md`/skill system-prompt assembly (OpenCode
+  agents carry their own prompts from `.opencode/agents` files and use
+  native file tools); custom agents chat via `build` with instructions
+  prepended to the first message only. Writes are atomic with corrupt-file
+  quarantine (`:528`, `:542`).
+- **Hermes adapter** (`server/hermes-gateway-adapter.js`, PR45 equivalents
+  adapted): workspace-sandboxed `FS_TOOLS` (`:215`) plus
+  `buildAgentSystemPrompt` (`:339`) assembling profile files +
+  `COMPANY.md` + workspace skills within a 60000-char budget (`:305`);
+  agents, agent files, and gateway config persist atomically to
+  `~/.hermes/hermes3d-*.json` (`:496`-`:498`) — the gateway-config store
+  is deliberately not the real `~/.hermes/config.json`. Deviation: no
+  chat-language rule is appended (`:300`-`:302`); language choice stays
+  with the caller. The office model selector also now persists through
+  `sessions.patch` (see `docs/spec-status.md`, model stickiness note), so a
+  per-session model choice survives re-hydration in both runtimes.
+
 ## 9. OpenCode backend mode (first-class, 2026-12-12)
 
 Hermes3D Studio now treats `opencode` as a first-class backend alongside Hermes/Demo: the OpenCode adapter reports adapterType `opencode`, chat travels the gateway WebSocket (only `custom` uses the HTTP runtime path), and the connect screens offer an OpenCode backend button (`ws://localhost:18789`). Firm agents (sanitized dept-role ids) get synthesized hierarchy profiles, so department leads resolve in the Departments panel and seating in OpenCode mode, and the COO candidate includes the `build` agent.

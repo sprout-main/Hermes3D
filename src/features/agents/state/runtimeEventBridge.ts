@@ -85,6 +85,7 @@ export type SummarySnapshotAgent = {
   agentId: string;
   sessionKey: string;
   status?: AgentState["status"];
+  model?: string | null;
 };
 
 export type SummarySessionStatusEntry = {
@@ -109,6 +110,7 @@ export type SummaryPreviewEntry = {
   key: string;
   status: "ok" | "empty" | "missing" | "error";
   items: SummaryPreviewItem[];
+  model?: string | null;
 };
 
 export type SummaryPreviewSnapshot = {
@@ -482,6 +484,24 @@ export const buildHistorySyncPatch = ({
   return patch;
 };
 
+// Mirrors AgentChatPanel's display normalization: a preview model may be a
+// bare id or a composite "provider/id". Strip one provider segment only when
+// the result is a known model (the agent's current model) or still composite
+// after removing a repeated provider prefix ("provider/provider/id").
+export const normalizeSummaryPreviewModel = (
+  rawModel: string | null | undefined,
+  knownModel?: string | null,
+): string | undefined => {
+  const trimmed = typeof rawModel === "string" ? rawModel.trim() : "";
+  if (!trimmed || !trimmed.includes("/")) return trimmed || undefined;
+  const stripped = trimmed.slice(trimmed.indexOf("/") + 1);
+  const known = typeof knownModel === "string" ? knownModel.trim() : "";
+  if (known && stripped === known && trimmed !== known) return stripped;
+  const [first, second] = trimmed.split("/");
+  if (first && first === second && stripped.includes("/")) return stripped;
+  return trimmed;
+};
+
 export const buildSummarySnapshotPatches = ({
   agents,
   statusSummary,
@@ -515,6 +535,10 @@ export const buildSummarySnapshotPatches = ({
       patch.lastActivityAt = activity;
     }
     const preview = previewMap.get(agent.sessionKey);
+    const previewModel = normalizeSummaryPreviewModel(preview?.model, agent.model);
+    if (previewModel) {
+      patch.model = previewModel;
+    }
     if (preview?.items?.length) {
       const latestItem = preview.items[preview.items.length - 1];
       if (latestItem?.role === "assistant" && agent.status !== "running") {
