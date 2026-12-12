@@ -941,15 +941,28 @@ function isProviderConfigured(discovery, providerID) {
 }
 
 function filterModelsToConfigured(models, discovery) {
-  if (!Array.isArray(models) || !hasConfiguredDiscovery(discovery)) return models;
-  const filtered = models.filter((m) => isProviderConfigured(discovery, m.provider));
-  const defRef = discovery.defaultModel;
-  if (defRef) {
-    const def = models.find((m) => m.provider === defRef.providerID && m.id === defRef.id);
-    // Include the default model itself and pin it first: the Studio combobox
-    // defaults to the first models.list entry.
-    if (def) return [def, ...filtered.filter((m) => m !== def)];
+  if (!Array.isArray(models)) return models;
+  const configured = hasConfiguredDiscovery(discovery)
+    ? models.filter((m) => isProviderConfigured(discovery, m.provider))
+    : models;
+  // Firm policy (2026-12-12): the office only ever offers OpenCode-provider
+  // models in the picker. When the catalog has any opencode models, every
+  // other provider is dropped even if configured; the configured list is
+  // only a fallback for catalogs with no opencode entries at all.
+  const opencodeOnly = configured.filter((m) => m.provider === "opencode");
+  const filtered = opencodeOnly.length > 0 ? opencodeOnly : configured;
+  const firm = parseModelRefString(readFirmModelSetting());
+  let pin = null;
+  if (firm) {
+    pin = filtered.find((m) =>
+      firm.providerID ? m.provider === firm.providerID && m.id === firm.id : m.id === firm.id,
+    );
   }
+  if (!pin && discovery?.defaultModel) {
+    const defRef = discovery.defaultModel;
+    pin = filtered.find((m) => m.provider === defRef.providerID && m.id === defRef.id);
+  }
+  if (pin) return [pin, ...filtered.filter((m) => m !== pin)];
   return filtered;
 }
 

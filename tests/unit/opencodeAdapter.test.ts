@@ -1328,6 +1328,8 @@ describe("opencode-gateway-adapter", () => {
         name: "OmniRoute Coding (Free)",
         settings: { apiKey: "omni-catalog-secret-should-not-leak" },
       },
+      { id: "big-pickle", modelID: "big-pickle", providerID: "opencode", name: "Big Pickle" },
+      { id: "muse-ember-1.1-free", modelID: "muse-ember-1.1-free", providerID: "opencode", name: "Muse Ember 1.1 Free" },
     ],
   };
   const configuredProviderBody = {
@@ -1397,9 +1399,9 @@ describe("opencode-gateway-adapter", () => {
     // remaining configured-provider models in catalog order: google via its
     // active credential, omniroute via activation/config. Kilo (auto +
     // inactive credential) and otherprov (auto, nothing configured) are out.
-    expect(models.map((m) => m.id)).toEqual(["coding-free-peak", "google-model", "second-omni"]);
-    expect(models.every((m) => m.provider === "omniroute" || m.provider === "google")).toBe(true);
-    expect(models[0]).toMatchObject({ id: "coding-free-peak", name: "OmniRoute Coding (Free)", provider: "omniroute" });
+    expect(models.map((m) => m.id)).toEqual(["big-pickle", "muse-ember-1.1-free"]);
+    expect(models.every((m) => m.provider === "opencode")).toBe(true);
+    expect(models[0]).toMatchObject({ id: "big-pickle", name: "Big Pickle", provider: "opencode" });
     expect(JSON.stringify(response.payload)).not.toContain("should-not-leak");
     expect(findCalls(calls, "GET", "/api/provider")).toHaveLength(1);
     expect(findCalls(calls, "GET", "/api/credential")).toHaveLength(1);
@@ -1411,6 +1413,20 @@ describe("opencode-gateway-adapter", () => {
     expect(findCalls(calls, "GET", "/api/provider")).toHaveLength(1);
     expect(findCalls(calls, "GET", "/api/credential")).toHaveLength(1);
     expect(findCalls(calls, "GET", "/api/config")).toHaveLength(1);
+  });
+
+  it("models.list pins the firm model first when OPENCODE_FIRM_MODEL is set", async () => {
+    process.env.OPENCODE_FIRM_MODEL = "opencode/muse-ember-1.1-free";
+    try {
+      adapter._setFetchImplForTests(makeFetchMock(configuredDiscoveryRoutes(), calls));
+      const response = await handleMethod("models.list", {}, "mf3", () => {});
+      expect(response).toMatchObject({ ok: true });
+      const models = (response.payload as { models: Array<{ id: string; provider: string }> }).models;
+      expect(models.map((m) => m.id)).toEqual(["muse-ember-1.1-free", "big-pickle"]);
+      expect(models.every((m) => m.provider === "opencode")).toBe(true);
+    } finally {
+      delete process.env.OPENCODE_FIRM_MODEL;
+    }
   });
 
   it("sessions.patch accepts a model on a configured provider and applies it upstream", async () => {

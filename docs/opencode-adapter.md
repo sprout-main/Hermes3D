@@ -226,3 +226,6 @@ Stop the adapter (Ctrl+C; an autostarted OpenCode server child is killed
 with it), then start `npm run hermes-adapter` or `npm run demo-gateway` on
 the same port and reconnect Studio. No state is shared between adapters
 except Studio's own settings.
+## OpenCode-only model list (2026-12-12)
+
+`models.list` only ever returns `opencode`-provider models (filtered from the full catalog; falls back to the configured-provider list only if a catalog has no opencode models). The firm model (`gateway.firmModel` / `OPENCODE_FIRM_MODEL`, when configured) is pinned first so the Studio combobox defaults to it. Live check: 11 opencode models, `opencode/big-pickle` first.
