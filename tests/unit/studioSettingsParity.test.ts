@@ -12,6 +12,7 @@ import {
   defaultStudioSettings,
   mergeStudioSettings,
   normalizeStudioSettings,
+  resolveDefaultStudioGatewayProfile,
   type StudioSettings,
 } from "@/lib/studio/settings";
 
@@ -21,7 +22,7 @@ const envOf = (value: Record<string, string | undefined>): NodeJS.ProcessEnv =>
 const makeTempDir = (name: string) => fs.mkdtempSync(path.join(os.tmpdir(), `${name}-`));
 
 describe("hermes-agent profile round-trip", () => {
-  it("lists all six adapter types including hermes-agent", () => {
+  it("lists all seven adapter types including hermes-agent and opencode", () => {
     expect(STUDIO_GATEWAY_ADAPTER_TYPES).toEqual([
       "hermes",
       "hermes-agent",
@@ -29,7 +30,47 @@ describe("hermes-agent profile round-trip", () => {
       "local",
       "hermes3d",
       "custom",
+      "opencode",
     ]);
+  });
+
+  it("normalize preserves an opencode profile and defaults its URL", () => {
+    const normalized = normalizeStudioSettings({
+      gateway: {
+        url: "ws://localhost:18789",
+        token: "opencode-token",
+        adapterType: "opencode",
+        profiles: {
+          opencode: { url: "ws://localhost:18789", token: "opencode-token" },
+        },
+      },
+    });
+    expect(normalized.gateway?.adapterType).toBe("opencode");
+    expect(normalized.gateway?.profiles?.opencode).toEqual({
+      url: "ws://localhost:18789",
+      token: "opencode-token",
+    });
+    expect(resolveDefaultStudioGatewayProfile("opencode")).toEqual({
+      url: "ws://localhost:18789",
+      token: "",
+    });
+  });
+
+  it("merge adds an opencode profile", () => {
+    const current = normalizeStudioSettings({
+      gateway: { url: "ws://localhost:18789", token: "", adapterType: "hermes" },
+    });
+    const merged = mergeStudioSettings(current, {
+      gateway: {
+        profiles: {
+          opencode: { url: "ws://localhost:18789", token: "opencode-token" },
+        },
+      },
+    });
+    expect(merged.gateway?.profiles?.opencode).toEqual({
+      url: "ws://localhost:18789",
+      token: "opencode-token",
+    });
   });
 
   it("normalize preserves a hermes-agent profile", () => {
@@ -345,6 +386,24 @@ describe("JS resolver gateway resolution parity CR2-06 (server/studio-settings.j
     });
   });
 
+  it("preserves an opencode adapterType (any case) and profile token", async () => {
+    tempDir = makeTempDir("studio-settings-js-opencode");
+    const { loadUpstreamGatewaySettings } = await import("../../server/studio-settings");
+    const env = envOf({ HERMES_STATE_DIR: tempDir });
+    writeSettings(tempDir, {
+      url: "ws://localhost:18789",
+      token: "opencode-token",
+      adapterType: "OpenCode",
+      profiles: { opencode: { url: "ws://localhost:18789", token: "opencode-token" } },
+    });
+    expect(loadUpstreamGatewaySettings(env)).toEqual({
+      url: "ws://localhost:18789",
+      token: "opencode-token",
+      adapterType: "opencode",
+      settingsPath: settingsPathIn(tempDir),
+    });
+  });
+
   it("does not inject the local token into a remote URL with an empty token (CR2-05)", async () => {
     tempDir = makeTempDir("studio-settings-js-remote-no-token");
     writeHermes(tempDir, { gateway: { port: 18789, auth: { token: "file-token" } } });
@@ -488,6 +547,33 @@ describe("saveStudioSettings atomic write", () => {
       },
     });
 
+    saveStudioSettings(settings);
+    expect(loadStudioSettings().gateway).toEqual(settings.gateway);
+  });
+
+  it("preserves an opencode profile, token, and lastKnownGood through save/load", async () => {
+    tempDir = makeTempDir("studio-settings-opencode-roundtrip");
+    process.env.HERMES_STATE_DIR = tempDir;
+    clearGatewayEnvDefaults();
+    writeHermesJsonDefaults(tempDir, "hermes-file-token");
+    const { loadStudioSettings, saveStudioSettings } = await import(
+      "../../src/lib/studio/settings-store"
+    );
+    const settings = normalizeStudioSettings({
+      gateway: {
+        url: "ws://localhost:18789",
+        token: "opencode-token",
+        adapterType: "opencode",
+        profiles: {
+          opencode: { url: "ws://localhost:18789", token: "opencode-token" },
+        },
+        lastKnownGood: {
+          url: "ws://localhost:18789",
+          token: "opencode-token",
+          adapterType: "opencode",
+        },
+      },
+    });
     saveStudioSettings(settings);
     expect(loadStudioSettings().gateway).toEqual(settings.gateway);
   });

@@ -11,6 +11,7 @@ const VALID_ADAPTER_TYPES = new Set([
   "local",
   "hermes3d",
   "custom",
+  "opencode",
 ]);
 const TUNNEL_HOST_PATTERN =
   /(cloudflare|trycloudflare|ngrok|tailscale|tunnel)/i;
@@ -21,6 +22,7 @@ const DEFAULT_GATEWAY_URL_BY_ADAPTER = {
   local: "http://localhost:7770",
   hermes3d: "http://localhost:3000/api/runtime/custom",
   custom: "http://localhost:7770",
+  opencode: "ws://localhost:18789",
 };
 
 const isRecord = (value) =>

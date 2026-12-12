@@ -339,6 +339,47 @@ describe("office hierarchy UI wiring (source guards)", () => {
       expect(panel).toContain('"' + role + '"');
     }
   });
+
+  it("connect UI offers the OpenCode backend in all three surfaces", () => {
+    const connection = readSource(
+      "src/features/agents/components/ConnectionPanel.tsx",
+    );
+    expect(connection).toContain('onAdapterTypeChange("opencode")');
+    expect(connection).toContain("OpenCode backend");
+    expect(connection).toContain("npm run opencode-adapter");
+    const connect = readSource(
+      "src/features/agents/components/GatewayConnectScreen.tsx",
+    );
+    expect(connect).toContain('onAdapterTypeChange("opencode")');
+    expect(connect).toContain('case "opencode":');
+    expect(connect).toContain("OpenCode backend");
+    expect(connect).toContain("npm run opencode-adapter");
+    const settings = readSource(
+      "src/features/office/components/panels/SettingsPanel.tsx",
+    );
+    expect(settings).toContain('["opencode", "OpenCode"]');
+    expect(settings).toContain('selectedAdapterType === "opencode"');
+  });
+
+  it("OfficeScreen COO candidate falls back executive/owner -> demo-orchestrator -> build -> main", () => {
+    const screenSource = readSource(
+      "src/features/office/screens/OfficeScreen.tsx",
+    );
+    const start = screenSource.indexOf("const cooCandidateAgentId");
+    expect(start).toBeGreaterThan(-1);
+    const slice = screenSource.slice(
+      start,
+      screenSource.indexOf("})();", start),
+    );
+    const executiveIndex = slice.indexOf('"executive"');
+    const demoIndex = slice.indexOf('"demo-orchestrator"');
+    const buildIndex = slice.indexOf('includes("build")');
+    const mainIndex = slice.indexOf("MAIN_AGENT_ID");
+    expect(executiveIndex).toBeGreaterThan(-1);
+    expect(demoIndex).toBeGreaterThan(executiveIndex);
+    expect(buildIndex).toBeGreaterThan(demoIndex);
+    expect(mainIndex).toBeGreaterThan(buildIndex);
+  });
 });
 
 describe("AgentEditorModal hierarchy section", () => {

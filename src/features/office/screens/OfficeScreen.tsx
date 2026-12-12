@@ -1717,6 +1717,7 @@ export function OfficeScreen({
       if (liveAgentIds.includes("demo-orchestrator")) {
         return "demo-orchestrator";
       }
+      if (liveAgentIds.includes("build")) return "build";
       if (liveAgentIds.includes(MAIN_AGENT_ID)) return MAIN_AGENT_ID;
       return null;
     })();

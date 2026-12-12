@@ -11,6 +11,9 @@ import {
   departmentRoster,
   isDepartmentId,
   resolveMemberGuidelines,
+  suggestedDemoProfile,
+  suggestedFirmProfile,
+  withDemoAgentProfiles,
   withDemoDepartmentLeadProfiles,
 } from "@/lib/office/departments";
 import {
@@ -414,6 +417,122 @@ describe("withDemoDepartmentLeadProfiles (demo synthesis)", () => {
     );
     expect(roster.leadAgentId).toBe("demo-lead-verification");
     expect(roster.members.map((m) => m.agentId)).toEqual(["m1"]);
+  });
+});
+
+describe("firm roster synthesis (sanitized firm ids)", () => {
+  const FIRM_EXPECTED: Array<[string, string, string, string]> = [
+    ["strategy-product-manager", "manager", "strategy", "build"],
+    ["architecture-architect", "manager", "architecture", "build"],
+    ["agents-agent-architect", "manager", "agents", "build"],
+    ["experience-experience-lead", "manager", "experience", "build"],
+    ["verification-qa-lead", "manager", "verification", "build"],
+    ["strategy-roadmap-analyst", "member", "strategy", "strategy-product-manager"],
+    ["architecture-platform-engineer", "member", "architecture", "architecture-architect"],
+    ["agents-gateway-engineer", "member", "agents", "agents-agent-architect"],
+    ["experience-threejs-engineer", "member", "experience", "experience-experience-lead"],
+    ["experience-pixel-office-engineer", "member", "experience", "experience-experience-lead"],
+    ["verification-code-reviewer", "member", "verification", "verification-qa-lead"],
+    ["verification-test-engineer", "member", "verification", "verification-qa-lead"],
+  ];
+
+  it("synthesizes profiles for all 12 firm ids and fills empty department team leads", () => {
+    const state = makeState({ profiles: [] });
+    const ids = FIRM_EXPECTED.map(([agentId]) => agentId);
+    const next = withDemoAgentProfiles(state, ids);
+    expect(Object.keys(state.byAgentId)).toEqual([]);
+    for (const [agentId, role, departmentId, reportsToAgentId] of FIRM_EXPECTED) {
+      expect(next.byAgentId[agentId], agentId).toMatchObject({
+        agentId,
+        role,
+        teamId: departmentId,
+        departmentId,
+        reportsToAgentId,
+      });
+    }
+    for (const [leadId, , departmentId] of FIRM_EXPECTED.slice(0, 5)) {
+      expect(
+        next.teams.find((t) => t.id === departmentId)?.leadAgentId,
+        departmentId,
+      ).toBe(leadId);
+    }
+  });
+
+  it("suggestedDemoProfile delegates to the firm map; suggestedFirmProfile is firm-only", () => {
+    expect(suggestedFirmProfile("agents-gateway-engineer")).toEqual({
+      role: "member",
+      teamId: "agents",
+      departmentId: "agents",
+      reportsToAgentId: "agents-agent-architect",
+    });
+    expect(suggestedDemoProfile("verification-qa-lead")).toEqual({
+      role: "manager",
+      teamId: "verification",
+      departmentId: "verification",
+      reportsToAgentId: "build",
+    });
+    expect(suggestedDemoProfile("demo-lead-agents")).toMatchObject({
+      role: "manager",
+      departmentId: "agents",
+    });
+    expect(suggestedFirmProfile("demo-lead-agents")).toBeNull();
+    expect(suggestedFirmProfile("alice")).toBeNull();
+    expect(suggestedDemoProfile("alice")).toBeNull();
+    expect(suggestedFirmProfile("build")).toBeNull();
+  });
+
+  it("explicit firm profiles always win and team lead fill still applies", () => {
+    const state = makeState({
+      profiles: [
+        profileForRole("strategy-product-manager", "lead", {
+          departmentId: "strategy",
+          teamId: "strategy",
+          reportsToAgentId: "owner-1",
+        }),
+        profileForRole("experience-threejs-engineer", "intern", {
+          departmentId: "experience",
+          teamId: "experience",
+          reportsToAgentId: "someone-else",
+        }),
+      ],
+    });
+    const next = withDemoAgentProfiles(state, [
+      "strategy-product-manager",
+      "experience-threejs-engineer",
+      "experience-experience-lead",
+    ]);
+    expect(next.byAgentId["strategy-product-manager"]).toMatchObject({
+      role: "lead",
+      reportsToAgentId: "owner-1",
+    });
+    expect(next.byAgentId["experience-threejs-engineer"]).toMatchObject({
+      role: "intern",
+      reportsToAgentId: "someone-else",
+    });
+    expect(next.byAgentId["experience-experience-lead"]).toMatchObject({
+      role: "manager",
+      reportsToAgentId: "build",
+    });
+    expect(next.teams.find((t) => t.id === "strategy")?.leadAgentId).toBe(
+      "strategy-product-manager",
+    );
+    expect(next.teams.find((t) => t.id === "experience")?.leadAgentId).toBe(
+      "experience-experience-lead",
+    );
+  });
+
+  it("does not synthesize for non-firm ids (including build itself)", () => {
+    const state = makeState({ profiles: [] });
+    const next = withDemoAgentProfiles(state, [
+      "alice",
+      "build",
+      "strategy-unknown",
+      "demo-lead-revenue",
+    ]);
+    expect(Object.keys(next.byAgentId)).toEqual([]);
+    expect(
+      next.teams.every((t) => t.leadAgentId === null || t.leadAgentId === undefined),
+    ).toBe(true);
   });
 });
 

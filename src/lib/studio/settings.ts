@@ -41,7 +41,8 @@ export type StudioGatewayAdapterType =
   | "demo"
   | "local"
   | "hermes3d"
-  | "custom";
+  | "custom"
+  | "opencode";
 export const STUDIO_GATEWAY_ADAPTER_TYPES = [
   "hermes",
   "hermes-agent",
@@ -49,6 +50,7 @@ export const STUDIO_GATEWAY_ADAPTER_TYPES = [
   "local",
   "hermes3d",
   "custom",
+  "opencode",
 ] as const;
 
 export type StudioGatewayProfile = {
@@ -942,15 +944,8 @@ const normalizeGatewayAdapterType = (
   fallback: StudioGatewayAdapterType = "hermes"
 ): StudioGatewayAdapterType => {
   const adapterType = coerceString(value).toLowerCase();
-  if (
-    adapterType === "demo" ||
-    adapterType === "hermes" ||
-    adapterType === "hermes-agent" ||
-    adapterType === "local" ||
-    adapterType === "hermes3d" ||
-    adapterType === "custom"
-  ) {
-    return adapterType;
+  if ((STUDIO_GATEWAY_ADAPTER_TYPES as readonly string[]).includes(adapterType)) {
+    return adapterType as StudioGatewayAdapterType;
   }
   return fallback;
 };
@@ -983,6 +978,8 @@ export const resolveDefaultStudioGatewayProfile = (
       return { url: DEFAULT_LOCAL_RUNTIME_URL, token: "" };
     case "custom":
       return { url: DEFAULT_CUSTOM_RUNTIME_URL, token: "" };
+    case "opencode":
+      return { url: DEFAULT_LOCAL_ADAPTER_GATEWAY_URL, token: "" };
     case "hermes":
     case "demo":
     default:

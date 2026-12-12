@@ -58,7 +58,7 @@ const readJsonFile = (filePath) => {
 const DEFAULT_GATEWAY_URL = "ws://localhost:18789";
 const DEFAULT_LOCAL_GATEWAY_PORT = 18789;
 const HERMES_CONFIG_FILENAME = "hermes.json";
-const ADAPTER_TYPES = new Set(["hermes", "hermes-agent", "demo", "local", "hermes3d", "custom"]);
+const ADAPTER_TYPES = new Set(["hermes", "hermes-agent", "demo", "local", "hermes3d", "custom", "opencode"]);
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "[::1]", "0.0.0.0"]);
 
 const isRecord = (value) => Boolean(value && typeof value === "object");

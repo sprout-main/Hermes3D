@@ -1,0 +1,1575 @@
+"use strict";
+
+/**
+ * OpenCode Gateway Adapter — translates the Hermes3D WS gateway protocol
+ * to the OpenCode v2 server HTTP API. Mirrors server/demo-gateway-adapter.js
+ * structure (resOk/resErr, handleMethod(method, params, id, sendEvent),
+ * hello-ok connect reply, chat delta/final/aborted/error events).
+ *
+ * Probed empirically 2026-12-12 against a throwaway `opencode serve
+ * --port 4097 --hostname 127.0.0.1` (opencode v2.3.2, cwd E:/3d, clean XDG
+ * dirs + OPENCODE_SERVER_PASSWORD=probe4097 on the throwaway instance only):
+ *
+ *   GET  /api/info                            200 {version,pid,hostname,urls,paths,capabilities}
+ *                                               (health probe; GET /api/health is 404)
+ *   GET  /api/agent                           200 {location:{directory},data:[{id,name,mode,hidden,description,...}]}
+ *                                               includes hidden compaction/title/summary and plan
+ *   POST /api/session {agent?,title?,model?}  200 {data:{id:"ses_...",agent?,model?:{id,providerID,variant},location,time}}
+ *                                               model is a Model.Ref {providerID,id}
+ *   GET  /api/session                         200 {data:[sessions],cursor}
+ *   GET  /api/session/:id                     200 {data:{...}} | 404 SessionNotFoundError
+ *   POST /api/session/:id/prompt {text,...}   200 {data:{id:"msg_...",type:"user",payload:{text}}} (async: queued only)
+ *   POST /api/experimental/session/:id/wait   204 (blocks until the agent stops running)
+ *   GET  /api/session/:id/message             200 {data:[messages newest-first],cursor}
+ *                                               user {text}, assistant {agent,model:{id,providerID},content:[parts],finish,error?}
+ *   POST /api/session/:id/interrupt {}        200 {interrupted:boolean} (no /abort route: probed 404)
+ *   POST /api/session/:id/model {model:{providerID,id}} 204 (bare ref without "model" key: 400)
+ *   DELETE /api/session/:id                   204
+ *   GET  /api/model                           200 {location,data:[{id,modelID,providerID,name,type,...settings}]}
+ *                                               (settings may contain apiKey values: never forwarded)
+ *   GET  /api/skill                           200 {location,data:[...]}
+ *   GET  /api/event                           200 text/event-stream {id,type:"session.*",data:{...}}
+ *                                               (v1 adapter does not translate SSE; see chat.send sync-then-emit)
+ *   non-/api paths                            200 text/html SPA fallback (not API routes)
+ *
+ * Auth: when the server has a password configured (OPENCODE_SERVER_PASSWORD
+ * or OPENCODE_PASSWORD env), every /api route requires HTTP Basic auth with
+ * username "opencode" and that password (401 {"_tag":"UnauthorizedError"}).
+ * This adapter sends that header only when a password env is set, the
+ * password is never logged, and the header is sent only over loopback HTTP
+ * or any HTTPS URL (never over plain HTTP to a non-loopback host). The
+ * probed desktop server on :28894 was not called.
+ *
+ * Security boundaries (CR-01/03/08/15):
+ * - WebSocket: verifyClient rejects any request whose Origin header is
+ *   present and is not http://localhost:* or http://127.0.0.1:* (absent
+ *   Origin is allowed for non-browser Node clients). hello-ok still
+ *   advertises auth role "operator" with scopes ["operator.admin"] —
+ *   that privilege is therefore granted on localhost trust only: do not
+ *   expose this adapter beyond loopback clients you trust.
+ * - Autostart: `opencode serve` is spawned only when OPENCODE_SERVER_URL
+ *   hostname is loopback (127.0.0.1, localhost, or ::1 with brackets
+ *   stripped); a non-loopback hostname refuses autostart. Binary paths
+ *   containing shell metacharacters (& | < > ^ % " or newlines) are
+ *   rejected. .exe/plain binaries spawn with shell:false; .cmd/.bat
+ *   spawn via ComSpec with a quoted fixed command line; a .ps1 shim
+ *   spawns via powershell -File. The URL hostname is never concatenated
+ *   unescaped into a shell string (validated loopback + quoted arg).
+ * - Session registry: writes are atomic (temp file in the same directory
+ *   + renameSync). A corrupt registry file is quarantined by rename to
+ *   <file>.corrupt-<timestamp> before starting empty — the sole copy is
+ *   never silently overwritten.
+ *
+ * Environment:
+ *   OPENCODE_ADAPTER_PORT        WS listen port (default 18789)
+ *   OPENCODE_SERVER_URL          OpenCode server base URL (default http://127.0.0.1:4096)
+ *   OPENCODE_SERVER_AUTOSTART    spawn `opencode serve` when unreachable (default true)
+ *   OPENCODE_BIN                 explicit opencode binary path (optional)
+ *   OPENCODE_SERVER_PASSWORD     Basic-auth password for the OpenCode server (optional)
+ *   OPENCODE_PASSWORD            alias of the above (optional)
+ *   OPENCODE_ADAPTER_SESSIONS_FILE  session registry path override (default ~/.hermes/opencode-adapter-sessions.json)
+ *
+ * Hello: Studio accepts adapterType hermes|hermes-agent|demo|custom|opencode
+ * (src/lib/gateway/protocol/GatewayBrowserClient.ts, GatewayClient.ts), so
+ * hello-ok uses adapterType "opencode" plus adapterName "opencode" and the
+ * client treats it as a WebSocket gateway (never the custom HTTP runtime).
+ *
+ * Office agent ids: OpenCode ids keep slash form server-side
+ * (e.g. "strategy/product-manager"). Studio parseAgentIdFromSessionKey
+ * (/^agent:([^:]+):/) would survive a slash but not a colon; slashes are
+ * still unsafe as ids in URLs/paths, so office ids sanitize every
+ * non [A-Za-z0-9-_] run to "-" ("strategy-product-manager") and this
+ * adapter keeps an officeId <-> opencodeAgentId registry map.
+ */
+
+const http = require("http");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { spawn, execFileSync } = require("child_process");
+const { randomUUID, createHash } = require("crypto");
+const { WebSocketServer } = require("ws");
+
+// ---------------------------------------------------------------------------
+// .env loading (same pattern as server/hermes-gateway-adapter.js, CR-11:
+// loadRuntimeEnv runs only via applyRuntimeEnv() on the startup path, never
+// as an import side effect, so requiring this module has no .env side effect)
+// ---------------------------------------------------------------------------
+
+function loadDotenvFile(filePath) {
+  if (!fs.existsSync(filePath)) return;
+  const content = fs.readFileSync(filePath, "utf8");
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const match = line.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
+    if (!match) continue;
+    const [, key, rawValue] = match;
+    if (process.env[key] !== undefined) continue;
+    let value = rawValue.trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    process.env[key] = value;
+  }
+}
+
+function loadRuntimeEnv() {
+  const cwd = process.cwd();
+  loadDotenvFile(path.join(cwd, ".env.local"));
+  loadDotenvFile(path.join(cwd, ".env"));
+}
+
+function readRuntimeConfigFromEnv() {
+  return {
+    ADAPTER_PORT: parseInt(process.env.OPENCODE_ADAPTER_PORT || "18789", 10),
+  };
+}
+
+let ADAPTER_PORT = readRuntimeConfigFromEnv().ADAPTER_PORT;
+
+function applyRuntimeEnv() {
+  loadRuntimeEnv();
+  ADAPTER_PORT = readRuntimeConfigFromEnv().ADAPTER_PORT;
+}
+
+function serverBaseUrl() {
+  return (process.env.OPENCODE_SERVER_URL || "http://127.0.0.1:4096").replace(/\/+$/, "");
+}
+
+function autostartEnabled() {
+  const value = (process.env.OPENCODE_SERVER_AUTOSTART || "true").trim().toLowerCase();
+  return !["false", "0", "no", "off"].includes(value);
+}
+
+let warnedNonJsonSessionsFile = false;
+
+function defaultSessionsFilePath() {
+  return path.join(os.homedir(), ".hermes", "opencode-adapter-sessions.json");
+}
+
+function sessionsFilePath() {
+  const override = process.env.OPENCODE_ADAPTER_SESSIONS_FILE;
+  if (!override) return defaultSessionsFilePath();
+  if (!/\.json$/i.test(String(override).trim())) {
+    if (!warnedNonJsonSessionsFile) {
+      warnedNonJsonSessionsFile = true;
+      console.warn(
+        "[opencode-adapter] OPENCODE_ADAPTER_SESSIONS_FILE must end in .json; ignoring override and using the default registry path."
+      );
+    }
+    return defaultSessionsFilePath();
+  }
+  return override;
+}
+
+const MAIN_KEY = "main";
+const DEFAULT_AGENT_OC_ID = "build";
+
+// Only methods actually implemented below are advertised in hello-ok.
+const IMPLEMENTED_METHODS = [
+  "agents.list",
+  "sessions.list",
+  "sessions.preview",
+  "sessions.patch",
+  "sessions.reset",
+  "chat.send",
+  "chat.abort",
+  "chat.history",
+  "agent.wait",
+  "status",
+  "config.get",
+  "skills.status",
+  "models.list",
+];
+
+// OpenCode agent id -> office display (name + role/title). "plan" is
+// deliberately skipped: it is a primary read-only planner with no firm
+// charter, and "build" already is the office COO entry point.
+const DISPLAY_MAP = {
+  build: { name: "Avery (COO)", role: "COO (Orchestrator)" },
+  "strategy/product-manager": { name: "Sana (Strategy Lead)", role: "Strategy Lead" },
+  "architecture/architect": { name: "Mika (Lead Architect)", role: "Lead Architect" },
+  "agents/agent-architect": { name: "Theo (Agents Lead)", role: "Agents Lead" },
+  "experience/experience-lead": { name: "Lena (Experience Lead)", role: "Experience Lead" },
+  "verification/qa-lead": { name: "Omar (Verification Lead)", role: "Verification Lead" },
+  "strategy/roadmap-analyst": { name: "Ivy (Roadmap Analyst)", role: "Roadmap Analyst" },
+  "architecture/platform-engineer": { name: "Kai (Platform Engineer)", role: "Platform Engineer" },
+  "agents/gateway-engineer": { name: "Devi (Gateway Engineer)", role: "Gateway Engineer" },
+  "experience/threejs-engineer": { name: "Rin (Three.js Engineer)", role: "Three.js Engineer" },
+  "experience/pixel-office-engineer": { name: "Pax (Pixel Engineer)", role: "Pixel Engineer" },
+  "verification/code-reviewer": { name: "Rhea (Code Reviewer)", role: "Code Reviewer" },
+  "verification/test-engineer": { name: "Tomas (Test Engineer)", role: "Test Engineer" },
+  general: { name: "General (Subagent)", role: "Subagent" },
+  explore: { name: "Explore (Scout)", role: "Scout" },
+};
+
+const SKIP_AGENT_IDS = new Set(["plan", "compaction", "title", "summary"]);
+
+// ---------------------------------------------------------------------------
+// In-memory state
+// ---------------------------------------------------------------------------
+
+let fetchImpl = (...args) => fetch(...args);
+
+function _setFetchImplForTests(fn) {
+  fetchImpl = typeof fn === "function" ? fn : (...args) => fetch(...args);
+}
+
+const officeToOc = new Map();
+const ocToOffice = new Map();
+let agentCache = [];
+let modelCache = [];
+const sessionSettings = new Map();
+const activeRuns = new Map();
+/** sessionKey -> tail promise serializing chat sends for that session (CR-02). */
+const sessionSendChains = new Map();
+/** sessionKey -> {officeAgentId, opencodeAgentId, opencodeSessionId, updatedAt} */
+const sessionsRegistry = new Map();
+let registryLoaded = false;
+let serverChild = null;
+let serverSpawnPromise = null;
+
+function _resetStateForTests() {
+  officeToOc.clear();
+  ocToOffice.clear();
+  agentCache = [];
+  modelCache = [];
+  sessionSettings.clear();
+  activeRuns.clear();
+  sessionsRegistry.clear();
+  sessionSendChains.clear();
+  warnedNonJsonSessionsFile = false;
+  registryLoaded = false;
+}
+
+function randomId() {
+  return randomUUID().replace(/-/g, "");
+}
+
+function sessionKeyFor(officeAgentId) {
+  return `agent:${officeAgentId}:${MAIN_KEY}`;
+}
+
+const SESSION_KEY_RE = /^agent:([A-Za-z0-9-_]+):main$/;
+const SESSION_KEY_FORMAT = "^agent:[A-Za-z0-9-_]+:main$";
+const OPENCODE_SESSION_ID_RE = /^ses_[A-Za-z0-9]+$/;
+const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
+const SHELL_META_RE = /[&|<>\^%"\r\n]/;
+
+function officeAgentIdFromSessionKey(sessionKey) {
+  const match = SESSION_KEY_RE.exec(typeof sessionKey === "string" ? sessionKey : "");
+  return match ? match[1] : null;
+}
+
+function isWellFormedSessionKey(sessionKey) {
+  return typeof sessionKey === "string" && SESSION_KEY_RE.test(sessionKey);
+}
+
+function stripBrackets(hostname) {
+  const host = String(hostname || "").trim();
+  return host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1).toLowerCase() : host.toLowerCase();
+}
+
+function isLoopbackHostname(hostname) {
+  const host = stripBrackets(hostname);
+  return host === "127.0.0.1" || host === "localhost" || host === "::1";
+}
+
+function isAllowedWsOrigin(origin) {
+  if (!origin) return true;
+  try {
+    const url = new URL(String(origin));
+    return url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1");
+  } catch {
+    return false;
+  }
+}
+
+function quoteWindowsArg(arg) {
+  const value = String(arg);
+  if (value && !/[\s"&]/.test(value)) return value;
+  return '"' + value.replace(/"/g, '\\"') + '"';
+}
+
+function assertNoShellMetachars(value, label) {
+  if (SHELL_META_RE.test(String(value))) {
+    throw new Error(`${label} contains shell metacharacters and will not be spawned: ${String(value).slice(0, 120)}`);
+  }
+}
+
+function shouldSendBasicAuth() {
+  try {
+    const url = new URL(serverBaseUrl());
+    if (url.protocol === "https:") return true;
+    return url.protocol === "http:" && isLoopbackHostname(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeOfficeAgentId(opencodeAgentId) {
+  const sanitized = String(opencodeAgentId)
+    .replace(/[^A-Za-z0-9-_]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return sanitized || "agent";
+}
+
+function resOk(id, payload) {
+  return { type: "res", id, ok: true, payload: payload ?? {} };
+}
+
+function resErr(id, code, message) {
+  return { type: "res", id, ok: false, error: { code, message } };
+}
+
+function sanitizeUpstreamError(err) {
+  const message = err instanceof Error ? err.message : String(err || "Internal error");
+  return message.slice(0, 300);
+}
+
+// ---------------------------------------------------------------------------
+// Session registry persistence (~/.hermes/opencode-adapter-sessions.json)
+// ---------------------------------------------------------------------------
+
+function loadRegistryFromDisk() {
+  if (registryLoaded) return;
+  registryLoaded = true;
+  sessionsRegistry.clear();
+  const file = sessionsFilePath();
+  try {
+    if (!fs.existsSync(file)) return;
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    const sessions = data && typeof data === "object" ? data.sessions : null;
+    if (!sessions || typeof sessions !== "object" || Array.isArray(sessions)) {
+      throw new Error("session registry shape invalid (expected { sessions: {...} })");
+    }
+    let dropped = 0;
+    for (const [key, value] of Object.entries(sessions)) {
+      const keyMatch = SESSION_KEY_RE.exec(key);
+      const valid =
+        keyMatch &&
+        value &&
+        typeof value === "object" &&
+        typeof value.opencodeSessionId === "string" &&
+        OPENCODE_SESSION_ID_RE.test(value.opencodeSessionId) &&
+        typeof value.officeAgentId === "string" &&
+        value.officeAgentId.trim() !== "" &&
+        value.officeAgentId === keyMatch[1] &&
+        typeof value.opencodeAgentId === "string" &&
+        value.opencodeAgentId.trim() !== "";
+      if (!valid) {
+        dropped += 1;
+        continue;
+      }
+      sessionsRegistry.set(key, {
+        officeAgentId: value.officeAgentId,
+        opencodeAgentId: value.opencodeAgentId,
+        opencodeSessionId: value.opencodeSessionId,
+        updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : null,
+      });
+    }
+    if (dropped > 0) {
+      console.warn(`[opencode-adapter] Dropped ${dropped} invalid session registry entr${dropped === 1 ? "y" : "ies"} (key must match ${SESSION_KEY_FORMAT}, session id must match ${OPENCODE_SESSION_ID_RE}, ids non-empty and consistent).`);
+    }
+  } catch (err) {
+    sessionsRegistry.clear();
+    let quarantinedTo = null;
+    try {
+      if (fs.existsSync(file)) {
+        quarantinedTo = `${file}.corrupt-${Date.now()}`;
+        fs.renameSync(file, quarantinedTo);
+      }
+    } catch (quarantineErr) {
+      console.warn("[opencode-adapter] Could not quarantine corrupt session registry:", sanitizeUpstreamError(quarantineErr));
+    }
+    console.warn(
+      `[opencode-adapter] Could not load session registry (starting empty${quarantinedTo ? `; corrupt file quarantined to ${quarantinedTo}` : ""}):`,
+      sanitizeUpstreamError(err)
+    );
+  }
+}
+
+function saveRegistryToDisk() {
+  const file = sessionsFilePath();
+  let tmpFile = null;
+  try {
+    const sessions = {};
+    for (const [key, entry] of sessionsRegistry.entries()) sessions[key] = entry;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    tmpFile = `${file}.tmp-${process.pid}-${randomId()}`;
+    fs.writeFileSync(tmpFile, JSON.stringify({ version: 1, sessions }, null, 2), "utf8");
+    fs.renameSync(tmpFile, file);
+    tmpFile = null;
+  } catch (err) {
+    if (tmpFile) {
+      try {
+        if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+      } catch {}
+    }
+    console.warn("[opencode-adapter] Could not save session registry:", sanitizeUpstreamError(err));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// OpenCode server HTTP client
+// ---------------------------------------------------------------------------
+
+async function readResponseBodyCapped(res, method, pathname) {
+  const tooLarge = () => {
+    const err = new Error(`OpenCode ${method} ${pathname} response exceeds the ${MAX_RESPONSE_BYTES}-byte cap`);
+    err.code = "response_too_large";
+    return err;
+  };
+  if (res && res.body && typeof res.body.getReader === "function") {
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.length;
+        if (total > MAX_RESPONSE_BYTES) {
+          try {
+            await reader.cancel();
+          } catch {}
+          throw tooLarge();
+        }
+        chunks.push(Buffer.from(value));
+      }
+    }
+    return Buffer.concat(chunks).toString("utf8");
+  }
+  if (res && typeof res.text === "function") {
+    const text = await res.text();
+    if (typeof text === "string" && Buffer.byteLength(text, "utf8") > MAX_RESPONSE_BYTES) throw tooLarge();
+    return text || "";
+  }
+  if (res && typeof res.json === "function") {
+    const json = await res.json();
+    const text = json === undefined ? "" : JSON.stringify(json);
+    if (Buffer.byteLength(text, "utf8") > MAX_RESPONSE_BYTES) throw tooLarge();
+    return text;
+  }
+  return "";
+}
+
+async function ocFetch(pathname, options = {}) {
+  const method = options.method || "GET";
+  const headers = { Accept: "application/json" };
+  const password = process.env.OPENCODE_SERVER_PASSWORD || process.env.OPENCODE_PASSWORD || "";
+  if (password && shouldSendBasicAuth()) {
+    headers.Authorization = "Basic " + Buffer.from(`opencode:${password}`).toString("base64");
+  }
+  const opts = { method, headers };
+  if (options.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(options.body);
+  }
+  const timeoutMs = typeof options.timeoutMs === "number" ? options.timeoutMs : 30000;
+  if (timeoutMs > 0 && typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+    opts.signal = AbortSignal.timeout(timeoutMs);
+  }
+  const res = await fetchImpl(`${serverBaseUrl()}${pathname}`, opts);
+  const status = typeof res?.status === "number" ? res.status : 0;
+  const text = await readResponseBodyCapped(res, method, pathname);
+  if (status >= 400) {
+    const err = new Error(`OpenCode ${method} ${pathname} failed (${status})${text ? `: ${text.slice(0, 200)}` : ""}`);
+    err.status = status;
+    throw err;
+  }
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+// "ok" = authenticated /api/info answered, "reachable" = HTTP answered but
+// not ok (e.g. 401 bad password), "down" = network error (spawn candidates).
+async function probeServer() {
+  try {
+    await ocFetch("/api/info", { timeoutMs: 3000 });
+    return "ok";
+  } catch (err) {
+    if (err && typeof err.status === "number") return "reachable";
+    return "down";
+  }
+}
+
+function binaryKindFor(cmdPath) {
+  const value = String(cmdPath);
+  if (/\.ps1$/i.test(value)) return "ps1";
+  if (/\.cmd$|\.bat$/i.test(value)) return "cmd";
+  return "exe";
+}
+
+function resolveOpenCodeBinary() {
+  const explicit = process.env.OPENCODE_BIN;
+  if (explicit) {
+    assertNoShellMetachars(explicit, "OPENCODE_BIN");
+    return { cmd: explicit, kind: binaryKindFor(explicit) };
+  }
+  const dirs = (process.env.PATH || "").split(path.delimiter).filter(Boolean);
+  const names =
+    process.platform === "win32" ? ["opencode.cmd", "opencode.exe", "opencode.ps1", "opencode"] : ["opencode"];
+  for (const dir of dirs) {
+    for (const name of names) {
+      const candidate = path.join(dir, name);
+      if (SHELL_META_RE.test(candidate)) continue;
+      try {
+        if (fs.existsSync(candidate)) {
+          return { cmd: candidate, kind: binaryKindFor(candidate) };
+        }
+      } catch {}
+    }
+  }
+  // Last resort: plain "opencode" spawned with shell:false (never a shell
+  // string). If it cannot be resolved, the child 'error' event fail-fasts
+  // readiness instead of stalling for the full timeout (CR-09).
+  return { cmd: "opencode", kind: "exe" };
+}
+
+function buildSpawnCommand(binary, port, hostname) {
+  assertNoShellMetachars(binary.cmd, "OpenCode binary path");
+  const fixedArgs = ["serve", "--port", String(port), "--hostname", String(hostname)];
+  if (binary.kind === "cmd") {
+    const commandLine = [binary.cmd, ...fixedArgs].map(quoteWindowsArg).join(" ");
+    const comspec = process.env.ComSpec || process.env.COMSPEC || "cmd.exe";
+    return { command: comspec, args: ["/d", "/s", "/c", commandLine], shell: false };
+  }
+  if (binary.kind === "ps1") {
+    return {
+      command: "powershell",
+      args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", binary.cmd, ...fixedArgs],
+      shell: false,
+    };
+  }
+  return { command: binary.cmd, args: fixedArgs, shell: false };
+}
+
+function killServerChild() {
+  if (!serverChild) return Promise.resolve();
+  const child = serverChild;
+  serverChild = null;
+  try {
+    if (process.platform === "win32" && child.pid) {
+      // Killing the .cmd shim alone orphans the real opencode.exe on
+      // Windows (probed); taskkill /T takes the whole tree down.
+      try {
+        execFileSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+        return Promise.resolve();
+      } catch {}
+    }
+    if (process.platform !== "win32" && child.pid) {
+      try {
+        process.kill(-child.pid, "SIGTERM");
+      } catch {
+        try {
+          child.kill("SIGTERM");
+        } catch {}
+      }
+      return new Promise((resolve) => {
+        setTimeout(() => {
+          try {
+            process.kill(-child.pid, "SIGKILL");
+          } catch {
+            try {
+              child.kill("SIGKILL");
+            } catch {}
+          }
+          resolve();
+        }, 2000);
+      });
+    }
+    try {
+      child.kill("SIGTERM");
+    } catch {}
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+        resolve();
+      }, 2000);
+    });
+  } catch {
+    return Promise.resolve();
+  }
+}
+
+async function spawnAndWait() {
+  let parsedUrl = null;
+  try {
+    parsedUrl = new URL(serverBaseUrl());
+  } catch {}
+  const hostname = stripBrackets(parsedUrl?.hostname || "127.0.0.1");
+  if (!isLoopbackHostname(hostname)) {
+    console.warn(
+      `[opencode-adapter] Refusing to autostart OpenCode server for non-loopback hostname ${hostname || "(empty)"} (autostart is loopback-only).`
+    );
+    return false;
+  }
+  const portNumber = parsedUrl?.port ? Number(parsedUrl.port) : 4096;
+  if (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65535) {
+    console.warn("[opencode-adapter] Refusing to autostart OpenCode server: invalid port in OPENCODE_SERVER_URL.");
+    return false;
+  }
+  const port = String(portNumber);
+  let spawnCommand;
+  try {
+    spawnCommand = buildSpawnCommand(resolveOpenCodeBinary(), port, hostname);
+  } catch (err) {
+    console.warn("[opencode-adapter] Refusing to autostart OpenCode server:", sanitizeUpstreamError(err));
+    return false;
+  }
+  console.log(`[opencode-adapter] Starting OpenCode server: ${spawnCommand.command} ${spawnCommand.args.join(" ")}`);
+  const child = spawn(spawnCommand.command, spawnCommand.args, {
+    cwd: process.cwd(),
+    shell: false,
+    detached: process.platform !== "win32",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  serverChild = child;
+  let exited = false;
+  child.on("exit", () => {
+    exited = true;
+    if (serverChild === child) serverChild = null;
+  });
+  child.on("error", (err) => {
+    exited = true;
+    if (serverChild === child) serverChild = null;
+    console.warn("[opencode-adapter] OpenCode server spawn error:", sanitizeUpstreamError(err));
+  });
+  const wire = (stream, log) => {
+    if (!stream) return;
+    stream.on("data", (chunk) => {
+      for (const line of String(chunk).split(/\r?\n/)) {
+        if (line) log(`[opencode-server] ${line}`);
+      }
+    });
+  };
+  wire(child.stdout, console.log);
+  wire(child.stderr, console.error);
+
+  // Readiness needs more than /api/info: on a freshly spawned server the
+  // HTTP layer answers before project agents (.opencode/agents) finish
+  // loading, so an immediate /api/agent can return built-ins only (probed
+  // live). Require a non-empty agent signature stable across >=3 polls
+  // spanning >=2s; at the deadline, a healthy /api/info counts as ready.
+  const deadline = Date.now() + 45000;
+  let lastAgentSignature = null;
+  let stablePolls = 0;
+  let stableSince = 0;
+  let infoOk = false;
+  while (Date.now() < deadline) {
+    if (exited) break;
+    if ((await probeServer()) === "ok") {
+      infoOk = true;
+      try {
+        const data = await ocFetch("/api/agent", { timeoutMs: 3000 });
+        const raw = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
+        const signature = raw.map((a) => a?.id).filter(Boolean).join(",");
+        const now = Date.now();
+        if (!signature) {
+          lastAgentSignature = null;
+          stablePolls = 0;
+          stableSince = 0;
+        } else if (signature === lastAgentSignature) {
+          stablePolls += 1;
+          if (stablePolls >= 3 && now - stableSince >= 2000) return true;
+        } else {
+          lastAgentSignature = signature;
+          stablePolls = 1;
+          stableSince = now;
+        }
+      } catch {}
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  if (exited) {
+    console.warn("[opencode-adapter] OpenCode server exited before becoming reachable.");
+    killServerChild();
+    return false;
+  }
+  if (infoOk || (await probeServer()) === "ok") {
+    return true;
+  }
+  console.warn("[opencode-adapter] OpenCode server not reachable within 45s.");
+  killServerChild();
+  return false;
+}
+
+async function ensureOpenCodeServer() {
+  const state = await probeServer();
+  if (state !== "down") return true;
+  if (!autostartEnabled()) return false;
+  if (!serverSpawnPromise) {
+    serverSpawnPromise = spawnAndWait()
+      .catch((err) => {
+        console.warn("[opencode-adapter] Could not autostart OpenCode server:", sanitizeUpstreamError(err));
+        return false;
+      })
+      .finally(() => {
+        serverSpawnPromise = null;
+      });
+  }
+  return serverSpawnPromise;
+}
+
+// ---------------------------------------------------------------------------
+// Agents / models mapping
+// ---------------------------------------------------------------------------
+
+function mapOpenCodeAgents(rawList, directory) {
+  officeToOc.clear();
+  ocToOffice.clear();
+  const out = [];
+  const usedOfficeIds = new Set();
+  const seenOcIds = new Set();
+  for (const agent of rawList || []) {
+    if (!agent || typeof agent.id !== "string" || !agent.id) continue;
+    if (agent.hidden === true || agent.mode === "hidden" || SKIP_AGENT_IDS.has(agent.id)) continue;
+    if (seenOcIds.has(agent.id)) continue;
+    seenOcIds.add(agent.id);
+    const baseOfficeId = sanitizeOfficeAgentId(agent.id);
+    let officeId = baseOfficeId;
+    let suffix = 2;
+    while (usedOfficeIds.has(officeId)) {
+      officeId = `${baseOfficeId}-${suffix}`;
+      suffix += 1;
+    }
+    usedOfficeIds.add(officeId);
+    officeToOc.set(officeId, agent.id);
+    ocToOffice.set(agent.id, officeId);
+    const display = DISPLAY_MAP[agent.id];
+    const name =
+      display?.name ||
+      (typeof agent.name === "string" && agent.name.trim() ? agent.name.trim() : agent.id);
+    const role = display?.role || (typeof agent.mode === "string" ? agent.mode : "");
+    out.push({
+      id: officeId,
+      name,
+      workspace: directory,
+      identity: { name, emoji: "🤖" },
+      role,
+      ...(display ? { title: display.role } : {}),
+    });
+  }
+  return out;
+}
+
+async function fetchOpenCodeAgents(options = {}) {
+  if (options.ensure !== false) await ensureOpenCodeServer();
+  let data;
+  try {
+    data = await ocFetch("/api/agent");
+  } catch (err) {
+    if (agentCache.length > 0) return agentCache;
+    throw err;
+  }
+  const raw = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
+  if (raw.length === 0 && agentCache.length > 0) return agentCache;
+  const directory =
+    data && !Array.isArray(data) && data.location && typeof data.location.directory === "string"
+      ? data.location.directory
+      : process.cwd();
+  agentCache = mapOpenCodeAgents(raw, directory);
+  return agentCache;
+}
+
+async function fetchOpenCodeModels() {
+  await ensureOpenCodeServer();
+  const data = await ocFetch("/api/model");
+  const raw = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
+  modelCache = raw
+    .filter((m) => m && typeof m === "object")
+    .map((m) => ({
+      id: typeof m.modelID === "string" && m.modelID ? m.modelID : typeof m.id === "string" ? m.id : "",
+      name: typeof m.name === "string" && m.name ? m.name : typeof m.modelID === "string" ? m.modelID : "",
+      provider: typeof m.providerID === "string" ? m.providerID : "",
+    }))
+    .filter((m) => m.id);
+  return modelCache;
+}
+
+function parseModelRefString(model) {
+  if (typeof model !== "string" || !model.trim()) return null;
+  const trimmed = model.trim();
+  const slash = trimmed.indexOf("/");
+  if (slash > 0) return { providerID: trimmed.slice(0, slash), id: trimmed.slice(slash + 1) };
+  return { id: trimmed };
+}
+
+async function resolveModelRef(model) {
+  const parsed = parseModelRefString(model);
+  if (!parsed) return null;
+  if (parsed.providerID) return parsed;
+  try {
+    const models = await fetchOpenCodeModels();
+    const hit = models.find((m) => m.id === parsed.id);
+    if (hit) return { providerID: hit.provider, id: hit.id };
+  } catch {}
+  return null;
+}
+
+function defaultOfficeAgentId() {
+  return ocToOffice.get(DEFAULT_AGENT_OC_ID) || DEFAULT_AGENT_OC_ID;
+}
+
+// ---------------------------------------------------------------------------
+// Messages mapping (server returns newest-first; office history is oldest-first)
+// ---------------------------------------------------------------------------
+
+function textFromParts(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const parts = [];
+  for (const part of content) {
+    if (typeof part === "string") parts.push(part);
+    else if (part && typeof part.text === "string") parts.push(part.text);
+    else if (part && part.content && typeof part.content.text === "string") parts.push(part.content.text);
+  }
+  return parts.join("");
+}
+
+function mapOpenCodeMessages(rawDesc) {
+  const messages = Array.isArray(rawDesc) ? [...rawDesc].reverse() : [];
+  const out = [];
+  for (const msg of messages) {
+    if (!msg || typeof msg !== "object") continue;
+    if (msg.type === "user") {
+      const text =
+        typeof msg.text === "string"
+          ? msg.text
+          : msg.payload && typeof msg.payload.text === "string"
+            ? msg.payload.text
+            : textFromParts(msg.content);
+      out.push({ role: "user", content: text });
+    } else if (msg.type === "assistant") {
+      let text = textFromParts(msg.content);
+      if (!text && msg.error && typeof msg.error.message === "string") text = msg.error.message;
+      out.push({ role: "assistant", content: text });
+    }
+  }
+  return out;
+}
+
+async function fetchOpenCodeMessages(opencodeSessionId) {
+  const data = await ocFetch(`/api/session/${encodeURIComponent(opencodeSessionId)}/message`);
+  const raw = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
+  return raw;
+}
+
+async function ensureOpenCodeSession({ sessionKey, officeAgentId, opencodeAgentId, modelRef }) {
+  loadRegistryFromDisk();
+  const existing = sessionsRegistry.get(sessionKey);
+  if (existing?.opencodeSessionId) return existing.opencodeSessionId;
+  const body = { agent: opencodeAgentId };
+  if (modelRef) body.model = modelRef;
+  const created = await ocFetch("/api/session", { method: "POST", body });
+  const sessionId = created?.data?.id;
+  if (!sessionId) throw new Error("OpenCode session create returned no session id");
+  sessionsRegistry.set(sessionKey, {
+    officeAgentId,
+    opencodeAgentId,
+    opencodeSessionId: sessionId,
+    updatedAt: Date.now(),
+  });
+  saveRegistryToDisk();
+  return sessionId;
+}
+
+// ---------------------------------------------------------------------------
+// Gateway methods
+// ---------------------------------------------------------------------------
+
+async function handleMethod(method, params, id, sendEvent) {
+  const p = params || {};
+
+  switch (method) {
+    case "agents.list": {
+      try {
+        const agents = await fetchOpenCodeAgents();
+        const defaultId = ocToOffice.get(DEFAULT_AGENT_OC_ID) || agents[0]?.id || DEFAULT_AGENT_OC_ID;
+        return resOk(id, { defaultId, mainKey: MAIN_KEY, agents });
+      } catch (err) {
+        return resErr(id, "internal_error", `OpenCode server unreachable at ${serverBaseUrl()}: ${sanitizeUpstreamError(err)}`);
+      }
+    }
+
+    case "sessions.list": {
+      try {
+        const agents = await fetchOpenCodeAgents();
+        loadRegistryFromDisk();
+        let fallbackModel = "";
+        let fallbackProvider = "opencode";
+        try {
+          const models = await fetchOpenCodeModels();
+          if (models[0]) {
+            fallbackModel = models[0].id;
+            fallbackProvider = models[0].provider || fallbackProvider;
+          }
+        } catch {}
+        const sessions = agents.map((agent) => {
+          const key = sessionKeyFor(agent.id);
+          const entry = sessionsRegistry.get(key);
+          const settings = sessionSettings.get(key) || {};
+          const ref = parseModelRefString(settings.model);
+          return {
+            key,
+            agentId: agent.id,
+            updatedAt: entry?.updatedAt ?? null,
+            displayName: "Main",
+            origin: { label: agent.name, provider: "opencode" },
+            model: settings.model || fallbackModel,
+            modelProvider: ref?.providerID || fallbackProvider,
+          };
+        });
+        return resOk(id, { sessions });
+      } catch (err) {
+        return resErr(id, "internal_error", sanitizeUpstreamError(err));
+      }
+    }
+
+    case "sessions.preview": {
+      const keys = Array.isArray(p.keys) ? p.keys : [];
+      const limit = typeof p.limit === "number" ? p.limit : 8;
+      const maxChars = typeof p.maxChars === "number" ? p.maxChars : 240;
+      for (const key of keys) {
+        if (!isWellFormedSessionKey(key)) {
+          return resErr(id, "not_found", `Malformed session key: ${String(key)}`);
+        }
+      }
+      loadRegistryFromDisk();
+      const previews = [];
+      for (const key of keys) {
+        const entry = sessionsRegistry.get(key);
+        if (!entry) {
+          previews.push({ key, status: "empty", items: [] });
+          continue;
+        }
+        let raw;
+        try {
+          raw = await fetchOpenCodeMessages(entry.opencodeSessionId);
+        } catch (err) {
+          return resErr(id, "internal_error", sanitizeUpstreamError(err));
+        }
+        const history = mapOpenCodeMessages(raw);
+        if (history.length === 0) {
+          previews.push({ key, status: "empty", items: [] });
+        } else {
+          const items = history.slice(-limit).map((msg) => ({
+            role: msg.role === "assistant" ? "assistant" : "user",
+            text: String(msg.content || "").slice(0, maxChars),
+            timestamp: Date.now(),
+          }));
+          previews.push({ key, status: "ok", items });
+        }
+      }
+      return resOk(id, { ts: Date.now(), previews });
+    }
+
+    case "sessions.patch": {
+      if (p.key !== undefined && !isWellFormedSessionKey(p.key)) {
+        return resErr(id, "not_found", `Malformed session key: ${String(p.key)}`);
+      }
+      const key = typeof p.key === "string" ? p.key : sessionKeyFor(defaultOfficeAgentId());
+      const hasModel = p.model !== undefined;
+      let modelRef = null;
+      if (hasModel) {
+        if (typeof p.model !== "string" || !p.model.trim()) {
+          return resErr(id, "not_found", "Model could not be resolved to a provider: (empty)");
+        }
+        modelRef = await resolveModelRef(p.model);
+        if (!modelRef || !modelRef.providerID) {
+          return resErr(id, "not_found", `Model could not be resolved to a provider: ${String(p.model).slice(0, 120)}`);
+        }
+      }
+
+      loadRegistryFromDisk();
+      const entry = sessionsRegistry.get(key);
+      if (entry && hasModel) {
+        try {
+          await ocFetch(`/api/session/${encodeURIComponent(entry.opencodeSessionId)}/model`, {
+            method: "POST",
+            body: { model: modelRef },
+          });
+        } catch (err) {
+          return resErr(id, "internal_error", sanitizeUpstreamError(err));
+        }
+      }
+
+      const current = sessionSettings.get(key) || {};
+      const next = { ...current };
+      if (hasModel) {
+        next.model = p.model;
+        next.modelProvider = modelRef.providerID;
+      }
+      if (p.thinkingLevel !== undefined) next.thinkingLevel = p.thinkingLevel;
+      sessionSettings.set(key, next);
+
+      const resolvedProvider = next.modelProvider || parseModelRefString(next.model)?.providerID || "";
+      return resOk(id, {
+        ok: true,
+        key,
+        entry: { thinkingLevel: next.thinkingLevel },
+        resolved: { model: typeof next.model === "string" ? next.model : "", modelProvider: resolvedProvider },
+      });
+    }
+
+    case "sessions.reset": {
+      if (p.key !== undefined && !isWellFormedSessionKey(p.key)) {
+        return resErr(id, "not_found", `Malformed session key: ${String(p.key)}`);
+      }
+      const key = typeof p.key === "string" ? p.key : sessionKeyFor(defaultOfficeAgentId());
+      loadRegistryFromDisk();
+      const entry = sessionsRegistry.get(key);
+      if (entry) {
+        try {
+          await ocFetch(`/api/session/${encodeURIComponent(entry.opencodeSessionId)}`, { method: "DELETE" });
+        } catch (err) {
+          return resErr(id, "internal_error", sanitizeUpstreamError(err));
+        }
+        sessionsRegistry.delete(key);
+        saveRegistryToDisk();
+      }
+      sessionSettings.delete(key);
+      return resOk(id, { ok: true });
+    }
+
+    case "chat.send": {
+      const requestedRunId =
+        typeof p.idempotencyKey === "string" && p.idempotencyKey.trim()
+          ? p.idempotencyKey.trim()
+          : typeof p.runId === "string" && p.runId.trim()
+            ? p.runId.trim()
+            : null;
+      if (!isWellFormedSessionKey(p.sessionKey)) {
+        const earlyRunId = requestedRunId || randomId();
+        sendEvent({
+          type: "event",
+          event: "chat",
+          seq: 0,
+          payload: {
+            runId: earlyRunId,
+            sessionKey: typeof p.sessionKey === "string" ? p.sessionKey : "",
+            state: "error",
+            errorMessage: `Malformed session key: ${String(p.sessionKey)}`,
+          },
+        });
+        return resErr(id, "not_found", `Malformed session key: ${String(p.sessionKey)}`);
+      }
+      const sessionKey = p.sessionKey;
+      const officeAgentId = officeAgentIdFromSessionKey(sessionKey);
+      if (requestedRunId && activeRuns.has(requestedRunId)) {
+        return resOk(id, { status: "started", runId: requestedRunId });
+      }
+      const message = typeof p.message === "string" ? p.message.trim() : String(p.message || "").trim();
+      const runId = requestedRunId || randomId();
+      if (!message) return resOk(id, { status: "no-op", runId });
+
+      let aborted = false;
+      let abortPromise = null;
+      let opencodeSessionIdForAbort = null;
+      const handle = {
+        runId,
+        sessionKey,
+        agentId: officeAgentId,
+        abort() {
+          if (abortPromise) return abortPromise;
+          aborted = true;
+          abortPromise = (async () => {
+            loadRegistryFromDisk();
+            const sid = opencodeSessionIdForAbort || sessionsRegistry.get(sessionKey)?.opencodeSessionId;
+            if (!sid) return true;
+            try {
+              await ocFetch(`/api/session/${encodeURIComponent(sid)}/interrupt`, {
+                method: "POST",
+                body: {},
+                timeoutMs: 5000,
+              });
+              return true;
+            } catch {
+              return false;
+            }
+          })();
+          return abortPromise;
+        },
+      };
+      activeRuns.set(runId, handle);
+
+      const runOnce = async () => {
+        let seq = 0;
+        const emitChat = (state, extra) => {
+          sendEvent({
+            type: "event",
+            event: "chat",
+            seq: seq++,
+            payload: { runId, sessionKey, state, ...extra },
+          });
+        };
+        try {
+          await ensureOpenCodeServer();
+          try {
+            await fetchOpenCodeAgents({ ensure: false });
+          } catch {
+            if (!ocToOffice.size) throw new Error("OpenCode agent directory unavailable");
+          }
+          if (aborted) {
+            emitChat("aborted", {});
+            return;
+          }
+          const opencodeAgentId = officeToOc.get(officeAgentId);
+          if (!opencodeAgentId) {
+            emitChat("error", { errorMessage: `Agent ${officeAgentId} not found` });
+            return;
+          }
+          const settings = sessionSettings.get(sessionKey) || {};
+          let modelRef = null;
+          if (settings.model) {
+            modelRef = await resolveModelRef(settings.model);
+            // Unresolvable UI-selected model: proceed with the OpenCode
+            // server default (modelRef stays null, so no session-create
+            // model is claimed/applied) instead of fabricating a ref.
+          }
+          if (aborted) {
+            emitChat("aborted", {});
+            return;
+          }
+          let opencodeSessionId = await ensureOpenCodeSession({
+            sessionKey,
+            officeAgentId,
+            opencodeAgentId,
+            modelRef,
+          });
+          opencodeSessionIdForAbort = opencodeSessionId;
+          if (aborted) {
+            emitChat("aborted", {});
+            return;
+          }
+          let snapshotAssistantId = null;
+          try {
+            const before = await fetchOpenCodeMessages(opencodeSessionId);
+            snapshotAssistantId = before.find((m) => m && m.type === "assistant")?.id ?? null;
+          } catch {
+            snapshotAssistantId = null;
+          }
+          if (aborted) {
+            emitChat("aborted", {});
+            return;
+          }
+          const prompt = () =>
+            ocFetch(`/api/session/${encodeURIComponent(opencodeSessionId)}/prompt`, {
+              method: "POST",
+              body: { text: message },
+            });
+          try {
+            await prompt();
+          } catch (err) {
+            if (err && err.status === 404) {
+              sessionsRegistry.delete(sessionKey);
+              saveRegistryToDisk();
+              opencodeSessionId = await ensureOpenCodeSession({
+                sessionKey,
+                officeAgentId,
+                opencodeAgentId,
+                modelRef,
+              });
+              opencodeSessionIdForAbort = opencodeSessionId;
+              snapshotAssistantId = null;
+              if (aborted) {
+                emitChat("aborted", {});
+                return;
+              }
+              await prompt();
+            } else {
+              throw err;
+            }
+          }
+          if (aborted) {
+            emitChat("aborted", {});
+            return;
+          }
+          try {
+            await ocFetch(`/api/experimental/session/${encodeURIComponent(opencodeSessionId)}/wait`, {
+              method: "POST",
+              body: {},
+              timeoutMs: 180000,
+            });
+          } catch (waitErr) {
+            if (aborted) {
+              emitChat("aborted", {});
+              return;
+            }
+            throw waitErr;
+          }
+          if (aborted) {
+            emitChat("aborted", {});
+            return;
+          }
+          const raw = await fetchOpenCodeMessages(opencodeSessionId);
+          const latestAssistant = raw.find((m) => m && m.type === "assistant");
+          const reply = latestAssistant ? textFromParts(latestAssistant.content) : "";
+          const failure =
+            latestAssistant?.error || latestAssistant?.finish === "error"
+              ? latestAssistant?.error
+              : raw.find((m) => m && m.type === "idle" && m.error)?.error;
+          if (!latestAssistant || latestAssistant.id === snapshotAssistantId) {
+            emitChat("error", { errorMessage: "OpenCode agent produced no new reply (stale or missing assistant message)" });
+            return;
+          }
+          if (!reply && failure) {
+            emitChat("error", {
+              errorMessage:
+                typeof failure.message === "string" ? failure.message.slice(0, 300) : "OpenCode agent run failed",
+            });
+            return;
+          }
+          if (!reply) {
+            emitChat("error", { errorMessage: "OpenCode agent produced no reply text" });
+            return;
+          }
+          loadRegistryFromDisk();
+          const entry = sessionsRegistry.get(sessionKey);
+          if (entry) {
+            entry.updatedAt = Date.now();
+            saveRegistryToDisk();
+          }
+          emitChat("delta", { message: { role: "assistant", content: reply } });
+          emitChat("final", { stopReason: "end_turn", message: { role: "assistant", content: reply } });
+          sendEvent({
+            type: "event",
+            event: "presence",
+            seq: seq++,
+            payload: {
+              sessions: {
+                recent: [{ key: sessionKey, updatedAt: Date.now() }],
+                byAgent: [{ agentId: officeAgentId, recent: [{ key: sessionKey, updatedAt: Date.now() }] }],
+              },
+            },
+          });
+        } catch (err) {
+          if (!aborted) emitChat("error", { errorMessage: sanitizeUpstreamError(err) || "OpenCode send failed" });
+          else emitChat("aborted", {});
+        } finally {
+          activeRuns.delete(runId);
+        }
+      };
+
+      const previous = sessionSendChains.get(sessionKey) || Promise.resolve();
+      const execution = previous.catch(() => {}).then(runOnce);
+      sessionSendChains.set(sessionKey, execution);
+      execution
+        .finally(() => {
+          if (sessionSendChains.get(sessionKey) === execution) sessionSendChains.delete(sessionKey);
+        })
+        .catch(() => {});
+
+      return resOk(id, { status: "started", runId });
+    }
+    case "chat.abort": {
+      const runId = typeof p.runId === "string" ? p.runId.trim() : "";
+      const sessionKey = typeof p.sessionKey === "string" ? p.sessionKey.trim() : "";
+      if (!runId && sessionKey && !isWellFormedSessionKey(sessionKey)) {
+        return resErr(id, "not_found", `Malformed session key: ${sessionKey}`);
+      }
+      const targets = [];
+      if (runId) {
+        const handle = activeRuns.get(runId);
+        if (handle) targets.push(handle);
+      } else if (sessionKey) {
+        for (const handle of activeRuns.values()) {
+          if (handle.sessionKey === sessionKey) targets.push(handle);
+        }
+      }
+      let abortedCount = 0;
+      let failedCount = 0;
+      for (const handle of targets) {
+        const acked = await handle.abort();
+        activeRuns.delete(handle.runId);
+        if (acked) abortedCount += 1;
+        else failedCount += 1;
+      }
+      if (failedCount > 0 && abortedCount === 0) {
+        return resErr(id, "internal_error", "OpenCode interrupt was not acknowledged");
+      }
+      return resOk(id, { ok: true, aborted: abortedCount });
+    }
+
+    case "chat.history": {
+      if (p.sessionKey !== undefined && !isWellFormedSessionKey(p.sessionKey)) {
+        return resErr(id, "not_found", `Malformed session key: ${String(p.sessionKey)}`);
+      }
+      const sessionKey = typeof p.sessionKey === "string" ? p.sessionKey : sessionKeyFor(defaultOfficeAgentId());
+      loadRegistryFromDisk();
+      const entry = sessionsRegistry.get(sessionKey);
+      if (!entry) return resOk(id, { sessionKey, messages: [] });
+      try {
+        const raw = await fetchOpenCodeMessages(entry.opencodeSessionId);
+        return resOk(id, { sessionKey, messages: mapOpenCodeMessages(raw) });
+      } catch (err) {
+        return resErr(id, "internal_error", sanitizeUpstreamError(err));
+      }
+    }
+
+    case "agent.wait": {
+      const runId = typeof p.runId === "string" ? p.runId : "";
+      const timeoutMs = typeof p.timeoutMs === "number" ? p.timeoutMs : 30000;
+      const start = Date.now();
+      while (activeRuns.has(runId) && Date.now() - start < timeoutMs) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return resOk(id, { status: activeRuns.has(runId) ? "running" : "done" });
+    }
+
+    case "status": {
+      loadRegistryFromDisk();
+      const recent = [...sessionsRegistry.entries()].map(([key, entry]) => ({
+        key,
+        updatedAt: entry.updatedAt ?? Date.now(),
+      }));
+      const agentIds =
+        agentCache.length > 0
+          ? agentCache.map((a) => a.id)
+          : [...new Set([...sessionsRegistry.values()].map((e) => e.officeAgentId).filter(Boolean))];
+      return resOk(id, {
+        sessions: {
+          recent,
+          byAgent: agentIds.map((agentId) => ({
+            agentId,
+            recent: recent.filter((entry) => entry.key.includes(`:${agentId}:`)),
+          })),
+        },
+      });
+    }
+
+    case "config.get": {
+      const configPath = path.join(process.cwd(), ".opencode", "opencode.jsonc");
+      const exists = fs.existsSync(configPath);
+      let hash = "";
+      if (exists) {
+        try {
+          hash = createHash("sha256").update(fs.readFileSync(configPath)).digest("hex").slice(0, 16);
+        } catch {
+          hash = "";
+        }
+      }
+      return resOk(id, {
+        config: {
+          gateway: { reload: { mode: "hot" } },
+          opencode: { serverUrl: serverBaseUrl(), adapter: "opencode" },
+        },
+        hash,
+        exists,
+        path: configPath,
+      });
+    }
+
+    case "models.list": {
+      try {
+        const models = await fetchOpenCodeModels();
+        return resOk(id, { models: models.map((m) => ({ id: m.id, name: m.name, provider: m.provider })) });
+      } catch (err) {
+        return resErr(id, "internal_error", sanitizeUpstreamError(err));
+      }
+    }
+
+    case "skills.status": {
+      try {
+        await ensureOpenCodeServer();
+        const data = await ocFetch("/api/skill");
+        const raw = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
+        const skills = raw
+          .filter((s) => s && typeof s === "object")
+          .map((s) => ({
+            name: typeof s.name === "string" ? s.name : typeof s.id === "string" ? s.id : "",
+            status: "installed",
+            ...(typeof s.version === "string" ? { version: s.version } : {}),
+          }))
+          .filter((s) => s.name);
+        return resOk(id, { skills });
+      } catch (err) {
+        return resErr(id, "internal_error", sanitizeUpstreamError(err));
+      }
+    }
+
+    default:
+      return resErr(id, "unsupported_method", `OpenCode runtime does not support ${method}.`);
+  }
+}
+
+async function buildHelloOk() {
+  let agents = [];
+  try {
+    agents = await fetchOpenCodeAgents({ ensure: false });
+  } catch {
+    agents = [];
+  }
+  const defaultId = ocToOffice.get(DEFAULT_AGENT_OC_ID) || agents[0]?.id || DEFAULT_AGENT_OC_ID;
+  return {
+    type: "hello-ok",
+    protocol: 3,
+    adapterType: "opencode",
+    adapterName: "opencode",
+    features: {
+      methods: [...IMPLEMENTED_METHODS],
+      events: ["chat", "presence"],
+    },
+    snapshot: {
+      health: {
+        agents: agents.map((agent) => ({
+          agentId: agent.id,
+          name: agent.name,
+          isDefault: agent.id === defaultId,
+        })),
+        defaultAgentId: defaultId,
+      },
+      sessionDefaults: { mainKey: MAIN_KEY },
+    },
+    auth: { role: "operator", scopes: ["operator.admin"] },
+    policy: { tickIntervalMs: 30000 },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// WebSocket server
+// ---------------------------------------------------------------------------
+
+async function startAdapter() {
+  // CR-11: .env loading happens only on this startup path.
+  applyRuntimeEnv();
+  loadRegistryFromDisk();
+
+  const killAndExit = () => {
+    const settled = killServerChild();
+    if (settled && typeof settled.then === "function") settled.finally(() => process.exit(0)).catch(() => process.exit(0));
+    else process.exit(0);
+  };
+  process.on("SIGINT", killAndExit);
+  process.on("SIGTERM", killAndExit);
+  process.on("exit", killServerChild);
+
+  try {
+    await ensureOpenCodeServer();
+  } catch (err) {
+    console.warn("[opencode-adapter] OpenCode server probe failed at startup:", sanitizeUpstreamError(err));
+  }
+
+  const httpServer = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end("Hermes3D OpenCode Gateway Adapter\n");
+  });
+
+  const wss = new WebSocketServer({
+    server: httpServer,
+    verifyClient: (info, cb) => {
+      if (isAllowedWsOrigin(info.origin)) cb(true);
+      else cb(false, 403, "Forbidden origin");
+    },
+  });
+  wss.on("error", (err) => {
+    if (err.code !== "EADDRINUSE") console.error("[opencode-adapter] Server error:", sanitizeUpstreamError(err));
+  });
+
+  wss.on("connection", (ws) => {
+    let connected = false;
+    let globalSeq = 0;
+
+    const send = (frame) => {
+      if (ws.readyState !== ws.OPEN) return;
+      try {
+        ws.send(JSON.stringify(frame));
+      } catch (err) {
+        console.error("[opencode-adapter] send error:", sanitizeUpstreamError(err));
+      }
+    };
+
+    const sendEventFn = (frame) => {
+      if (frame.type === "event" && typeof frame.seq !== "number") {
+        frame.seq = globalSeq++;
+      }
+      send(frame);
+    };
+
+    send({ type: "event", event: "connect.challenge", payload: { nonce: randomId() } });
+
+    ws.on("message", async (raw) => {
+      let frame;
+      try {
+        frame = JSON.parse(raw.toString("utf8"));
+      } catch {
+        return;
+      }
+      if (!frame || typeof frame !== "object" || frame.type !== "req") return;
+      const { id, method, params } = frame;
+      if (typeof id !== "string" || typeof method !== "string") return;
+
+      if (method === "connect") {
+        connected = true;
+        send({ type: "res", id, ok: true, payload: await buildHelloOk() });
+        return;
+      }
+
+      if (!connected) {
+        send(resErr(id, "not_connected", "Send connect first."));
+        return;
+      }
+
+      try {
+        send(await handleMethod(method, params, id, sendEventFn));
+      } catch (error) {
+        send(resErr(id, "internal_error", sanitizeUpstreamError(error) || "Internal error"));
+      }
+    });
+
+    ws.on("error", (err) => {
+      console.error("[opencode-adapter] WebSocket error:", sanitizeUpstreamError(err));
+    });
+  });
+
+  httpServer.listen(ADAPTER_PORT, "127.0.0.1", () => {
+    console.log(`[opencode-adapter] Listening on ws://localhost:${ADAPTER_PORT}`);
+    console.log(`[opencode-adapter] Forwarding to OpenCode server at ${serverBaseUrl()}`);
+    console.log("[opencode-adapter] Connect Hermes3D Studio with the OpenCode backend profile to this URL.");
+  });
+
+  httpServer.on("error", (err) => {
+    if (err.code === "EADDRINUSE") {
+      console.error(`[opencode-adapter] Port ${ADAPTER_PORT} in use. Set OPENCODE_ADAPTER_PORT to change it.`);
+    } else {
+      console.error("[opencode-adapter] Server error:", sanitizeUpstreamError(err));
+    }
+    killServerChild();
+    process.exit(1);
+  });
+}
+
+if (require.main === module) {
+  startAdapter();
+}
+
+module.exports = {
+  handleMethod,
+  startAdapter,
+  buildHelloOk,
+  _setFetchImplForTests,
+  _resetStateForTests,
+  _internals: {
+    ocFetch,
+    sessionsFilePath,
+    isLoopbackHostname,
+    isAllowedWsOrigin,
+    isWellFormedSessionKey,
+    quoteWindowsArg,
+    assertNoShellMetachars,
+    resolveOpenCodeBinary,
+    buildSpawnCommand,
+    shouldSendBasicAuth,
+  },
+};

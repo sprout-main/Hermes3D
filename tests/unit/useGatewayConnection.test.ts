@@ -1,4 +1,4 @@
-import { createElement } from "react";
+import { createElement, useEffect } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, configure } from "@testing-library/react";
 
@@ -7,7 +7,7 @@ configure({ asyncUtilTimeout: 10000 });
 
 const ORIGINAL_ENV = { ...process.env };
 
-const setupAndImportHook = async (gatewayUrl: string | null) => {
+const setupAndImportHook = async (gatewayUrl: string | null, helloAdapterType: string = "hermes") => {
   process.env = { ...ORIGINAL_ENV };
   if (gatewayUrl === null) {
     delete process.env.NEXT_PUBLIC_GATEWAY_URL;
@@ -55,7 +55,7 @@ const setupAndImportHook = async (gatewayUrl: string | null) => {
 
       start() {
         this.connected = true;
-        this.opts.onHello?.({ type: "hello-ok", protocol: 1, adapterType: "hermes" });
+        this.opts.onHello?.({ type: "hello-ok", protocol: 1, adapterType: helloAdapterType });
       }
 
       stop() {
@@ -81,19 +81,20 @@ const setupAndImportHook = async (gatewayUrl: string | null) => {
       schedulePatch: (patch: unknown) => void;
       flushPending: () => Promise<void>;
     }) => {
+      client: { call: <T = unknown>(method: string, params: unknown) => Promise<T> };
       gatewayUrl: string;
       token: string;
-      selectedAdapterType: "hermes" | "hermes" | "demo" | "custom";
-      detectedAdapterType: "hermes" | "hermes" | "demo" | "custom" | null;
-      activeAdapterType: "hermes" | "hermes" | "demo" | "custom";
+      selectedAdapterType: "hermes" | "hermes-agent" | "demo" | "local" | "hermes3d" | "custom" | "opencode";
+      detectedAdapterType: "hermes" | "hermes-agent" | "demo" | "local" | "hermes3d" | "custom" | "opencode" | null;
+      activeAdapterType: "hermes" | "hermes-agent" | "demo" | "local" | "hermes3d" | "custom" | "opencode";
       localGatewayDefaults: {
         url: string;
         token: string;
-        adapterType: "hermes" | "hermes" | "demo" | "custom";
+        adapterType: "hermes" | "hermes-agent" | "demo" | "local" | "hermes3d" | "custom" | "opencode";
       } | null;
       shouldPromptForConnect: boolean;
       useLocalGatewayDefaults: () => void;
-      setSelectedAdapterType: (value: "hermes" | "hermes" | "demo" | "custom") => void;
+      setSelectedAdapterType: (value: "hermes" | "hermes-agent" | "demo" | "local" | "hermes3d" | "custom" | "opencode") => void;
       connect: () => Promise<void>;
     },
     captured,
@@ -854,5 +855,110 @@ describe("useGatewayConnection", () => {
     await waitFor(() => {
       expect(screen.getByTestId("gatewayUrl")).toHaveTextContent("http://127.0.0.1:7770");
     });
+  });
+
+  it("connects_opencode_over_websocket_and_sends_chat_without_custom_fetch", async () => {
+    const { useGatewayConnection, captured } = await setupAndImportHook(null, "opencode");
+    const fetchSpy = vi.fn(async () => {
+      throw new Error("custom runtime fetch must not be used for opencode");
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    const patches: unknown[] = [];
+    const gatewayClientRef: {
+      current: { call: (method: string, params: unknown) => Promise<unknown> } | null;
+    } = { current: null };
+    const coordinator = {
+      loadSettingsEnvelope: async () => ({
+        settings: {
+          version: 1,
+          gateway: {
+            url: "wss://opencode.example/gateway",
+            token: "",
+            adapterType: "opencode",
+            profiles: {
+              opencode: { url: "wss://opencode.example/gateway", token: "" },
+            },
+          },
+          focused: {},
+          avatars: {},
+          analytics: {},
+          voiceReplies: {},
+          office: {},
+          deskAssignments: {},
+          standup: {},
+          taskBoard: {},
+        },
+        localGatewayDefaults: null,
+      }),
+      loadSettings: async () => null,
+      schedulePatch: (patch: unknown) => {
+        patches.push(patch);
+      },
+      flushPending: async () => {},
+    };
+
+    const Probe = () => {
+      const state = useGatewayConnection(coordinator);
+      useEffect(() => { gatewayClientRef.current = state.client; });
+      return createElement(
+        "div",
+        null,
+        createElement("div", { "data-testid": "gatewayUrl" }, state.gatewayUrl),
+        createElement("div", { "data-testid": "selectedAdapterType" }, state.selectedAdapterType),
+        createElement(
+          "div",
+          { "data-testid": "detectedAdapterType" },
+          state.detectedAdapterType ?? "none"
+        ),
+        createElement("div", { "data-testid": "activeAdapterType" }, state.activeAdapterType),
+        createElement(
+          "button",
+          {
+            type: "button",
+            "data-testid": "connect",
+            onClick: () => {
+              void state.connect();
+            },
+          },
+          "connect"
+        )
+      );
+    };
+
+    render(createElement(Probe));
+    await waitFor(() => {
+      expect(screen.getByTestId("selectedAdapterType")).toHaveTextContent("opencode");
+    });
+    expect(screen.getByTestId("gatewayUrl")).toHaveTextContent("wss://opencode.example/gateway");
+    expect(captured.url).toBeNull();
+
+    fireEvent.click(screen.getByTestId("connect"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("detectedAdapterType")).toHaveTextContent("opencode");
+    });
+    expect(screen.getByTestId("activeAdapterType")).toHaveTextContent("opencode");
+    // WS path: the browser client was constructed (proxy URL) and the custom
+    // HTTP runtime probe/fetch was never used.
+    expect(captured.url).not.toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(patches).toContainEqual({
+      gateway: {
+        lastKnownGood: {
+          url: "wss://opencode.example/gateway",
+          token: undefined,
+          adapterType: "opencode",
+        },
+      },
+    });
+
+    await expect(
+      gatewayClientRef.current?.call("chat.send", {
+        sessionKey: "agent:build:main",
+        message: "hello",
+      })
+    ).resolves.toEqual({});
+    expect(fetchSpy).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 });

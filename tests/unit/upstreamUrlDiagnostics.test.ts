@@ -18,6 +18,11 @@ describe("upstream gateway URL diagnostics", () => {
     expect(codesFor("wss://box.ts.net:443")).toEqual([]);
   });
 
+  it("accepts the opencode websocket gateway url cleanly", () => {
+    expect(inspectUpstreamGatewayUrl("ws://localhost:18789", "opencode")).toEqual([]);
+    expect(inspectUpstreamGatewayUrl("ws://localhost:18789", "OpenCode")).toEqual([]);
+  });
+
   it("ignores empty and unparseable values", () => {
     expect(codesFor("")).toEqual([]);
     expect(codesFor("   ")).toEqual([]);

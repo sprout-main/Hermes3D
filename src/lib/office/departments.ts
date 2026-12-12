@@ -183,16 +183,60 @@ export interface DemoAgentProfileDraft {
 
 export type DemoProfileDraft = DemoAgentProfileDraft;
 
+/** Firm orchestrator (COO) agent id that department leads report to. */
+const FIRM_ORCHESTRATOR_ID = "build";
+
 /**
- * Profile draft for a known demo roster id, or null for non-demo ids
- * (including `demo-lead-<invalidDepartment>`). Used by AgentEditorModal
- * suggestions and by withDemoAgentProfiles synthesis.
+ * Sanitized firm roster ids (department/role paths flattened) mapped to
+ * their suggested hierarchy drafts. Leads report to the firm
+ * orchestrator ("build"); members report to their department lead.
+ */
+const FIRM_PROFILE_DRAFTS: Readonly<Record<string, DemoAgentProfileDraft>> = {
+  "strategy-product-manager": { role: "manager", teamId: "strategy", departmentId: "strategy", reportsToAgentId: FIRM_ORCHESTRATOR_ID },
+  "architecture-architect": { role: "manager", teamId: "architecture", departmentId: "architecture", reportsToAgentId: FIRM_ORCHESTRATOR_ID },
+  "agents-agent-architect": { role: "manager", teamId: "agents", departmentId: "agents", reportsToAgentId: FIRM_ORCHESTRATOR_ID },
+  "experience-experience-lead": { role: "manager", teamId: "experience", departmentId: "experience", reportsToAgentId: FIRM_ORCHESTRATOR_ID },
+  "verification-qa-lead": { role: "manager", teamId: "verification", departmentId: "verification", reportsToAgentId: FIRM_ORCHESTRATOR_ID },
+  "strategy-roadmap-analyst": { role: "member", teamId: "strategy", departmentId: "strategy", reportsToAgentId: "strategy-product-manager" },
+  "architecture-platform-engineer": { role: "member", teamId: "architecture", departmentId: "architecture", reportsToAgentId: "architecture-architect" },
+  "agents-gateway-engineer": { role: "member", teamId: "agents", departmentId: "agents", reportsToAgentId: "agents-agent-architect" },
+  "experience-threejs-engineer": { role: "member", teamId: "experience", departmentId: "experience", reportsToAgentId: "experience-experience-lead" },
+  "experience-pixel-office-engineer": { role: "member", teamId: "experience", departmentId: "experience", reportsToAgentId: "experience-experience-lead" },
+  "verification-code-reviewer": { role: "member", teamId: "verification", departmentId: "verification", reportsToAgentId: "verification-qa-lead" },
+  "verification-test-engineer": { role: "member", teamId: "verification", departmentId: "verification", reportsToAgentId: "verification-qa-lead" },
+};
+
+const FIRM_LEAD_BY_DEPARTMENT: Record<DepartmentId, string> = {
+  strategy: "strategy-product-manager",
+  architecture: "architecture-architect",
+  agents: "agents-agent-architect",
+  experience: "experience-experience-lead",
+  verification: "verification-qa-lead",
+};
+
+/** Suggested profile draft for a known sanitized firm agent id, or null. */
+export function suggestedFirmProfile(
+  agentId: string,
+): DemoAgentProfileDraft | null {
+  const id = coerceAgentId(agentId);
+  if (!id) return null;
+  const draft = FIRM_PROFILE_DRAFTS[id];
+  return draft ? { ...draft } : null;
+}
+
+/**
+ * Profile draft for a known demo roster id or sanitized firm roster id
+ * (delegated to suggestedFirmProfile), or null for other ids (including
+ * `demo-lead-<invalidDepartment>`). Used by AgentEditorModal suggestions
+ * and by withDemoAgentProfiles synthesis.
  */
 export function suggestedDemoProfile(
   agentId: string,
 ): DemoAgentProfileDraft | null {
   const id = coerceAgentId(agentId);
   if (!id) return null;
+  const firmDraft = suggestedFirmProfile(id);
+  if (firmDraft) return firmDraft;
   if (id === DEMO_ORCHESTRATOR_ID) {
     return { role: "executive", teamId: null, departmentId: null, reportsToAgentId: null };
   }
@@ -231,10 +275,11 @@ export function suggestedDemoProfile(
  * demo-lead-<department> leads, demo-researcher, demo-builder) that has NO
  * explicit profile, synthesizes the suggestedDemoProfile draft. Then, for
  * each department team (team id === department id) with an empty
- * leadAgentId, sets leadAgentId to `demo-lead-<dept>` when that agent was
- * present in `agentIds` and its synthesized/existing profile resolves to
- * that department. Returns a normalized state. No synthesis for non-demo
- * ids, and the input state is never mutated.
+ * leadAgentId, sets leadAgentId to `demo-lead-<dept>` (or the firm lead
+ * for that department) when that agent was present in `agentIds` and its
+ * synthesized/existing profile resolves to that department. Returns a
+ * normalized state. No synthesis for non-demo/non-firm ids, and the input
+ * state is never mutated.
  */
 export function withDemoAgentProfiles(
   state: OfficeHierarchyState,
@@ -272,12 +317,18 @@ export function withDemoAgentProfiles(
   const normalizedTeamsSource = normalizeOfficeHierarchyState(synthesizedState);
   const nextTeams = normalizedTeamsSource.teams.map((team) => {
     if (!isDepartmentId(team.id) || coerceAgentId(team.leadAgentId)) return team;
-    const candidateId = DEMO_LEAD_PREFIX + team.id;
-    if (!presentIds.has(candidateId)) return team;
-    if (departmentForAgent(normalizedTeamsSource, candidateId) !== team.id) {
-      return team;
+    const candidateIds = [
+      DEMO_LEAD_PREFIX + team.id,
+      FIRM_LEAD_BY_DEPARTMENT[team.id],
+    ];
+    for (const candidateId of candidateIds) {
+      if (!presentIds.has(candidateId)) continue;
+      if (departmentForAgent(normalizedTeamsSource, candidateId) !== team.id) {
+        continue;
+      }
+      return { ...team, leadAgentId: candidateId };
     }
-    return { ...team, leadAgentId: candidateId };
+    return team;
   });
 
   return normalizeOfficeHierarchyState({

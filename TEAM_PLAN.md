@@ -141,3 +141,8 @@ Ask the main thread e.g.: "Have verification/code-reviewer review the agents dep
 - True live-layout desk universe for custom layouts; persisted QA corridor fresh/legacy only.
 - Chat-text delegation gateway-side gating; canReview enforcement surface.
 - Seat snap exemptions (14 seats snap 3-4 cells) - furniture spacing tightening.
+
+## Sprint 8 (completed 2026-12-12)
+
+- OpenCode runtime mode for Hermes3D: `server/opencode-adapter.js` translates the gateway WS protocol to a local `opencode serve` (autostart, loopback-only), 15 firm agents mapped with display names (Avery (COO) default), sync-then-emit chat with stale-reply guard, atomic session registry.
+- First-class Studio backend mode `opencode`: settings/gateway hello/chat routing treat it as WebSocket gateway (not custom HTTP), OpenCode backend button in connect screens, firm auto-profiles for sanitized dept-role ids (Departments panel + seating resolve leads), COO candidate includes `build`.

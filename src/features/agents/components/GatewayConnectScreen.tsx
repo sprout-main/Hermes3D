@@ -60,6 +60,7 @@ export const GatewayConnectScreen = ({
     selectedAdapterType === "demo" ||
     selectedAdapterType === "local" ||
     selectedAdapterType === "hermes3d" ||
+    selectedAdapterType === "opencode" ||
     selectedAdapterType === "custom";
   const isLocal = useMemo(() => isLocalGatewayUrl(gatewayUrl), [gatewayUrl]);
   const urlFindings = useMemo(
@@ -91,6 +92,9 @@ export const GatewayConnectScreen = ({
   const useCustomPreset = () => {
     onAdapterTypeChange("custom");
   };
+  const useOpenCodePreset = () => {
+    onAdapterTypeChange("opencode");
+  };
   const useLocalPreset = () => {
     onAdapterTypeChange("local");
   };
@@ -121,6 +125,8 @@ export const GatewayConnectScreen = ({
         return "Local runtime expects a direct HTTP runtime/orchestrator boundary, not a provider catalog.";
       case "hermes3d":
         return "Hermes3D runtime preserves Hermes3D transcript conventions over the direct runtime seam.";
+      case "opencode":
+        return "OpenCode backend: run npm run opencode-adapter (auto-starts local OpenCode server) then connect. Default URL ws://localhost:18789.";
       case "custom":
       default:
         return "Custom is the generic direct runtime seam. Use it for compatible orchestrators, not for provider-specific auth flows.";
@@ -370,6 +376,13 @@ export const GatewayConnectScreen = ({
             >
               Custom backend
             </button>
+            <button
+              type="button"
+              className="ui-btn-secondary px-3 py-1.5 text-[11px] font-semibold tracking-[0.05em]"
+              onClick={useOpenCodePreset}
+            >
+              OpenCode backend
+            </button>
           </div>
         </div>
         {remoteForm}
@@ -398,6 +411,14 @@ export const GatewayConnectScreen = ({
             <p className="mt-1 text-xs leading-snug text-muted-foreground">
               Run <span className="font-mono text-foreground">npm run hermes-adapter</span>, then choose
               <span className="font-mono text-foreground"> Hermes backend</span>. The default local URL is
+              <span className="font-mono text-foreground"> ws://localhost:18789</span>.
+            </p>
+          </div>
+          <div className="rounded-md border border-border bg-muted/30 px-3 py-3">
+            <p className="text-xs font-medium text-foreground">Using OpenCode locally?</p>
+            <p className="mt-1 text-xs leading-snug text-muted-foreground">
+              Run <span className="font-mono text-foreground">npm run opencode-adapter</span> (auto-starts local OpenCode server), then choose
+              <span className="font-mono text-foreground"> OpenCode backend</span>. The default local URL is
               <span className="font-mono text-foreground"> ws://localhost:18789</span>.
             </p>
           </div>

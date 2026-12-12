@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { resolveStateDir } from "@/lib/hermes/paths";
 import {
+  STUDIO_GATEWAY_ADAPTER_TYPES,
   defaultStudioSettings,
   mergeStudioSettings,
   normalizeStudioSettings,
@@ -73,14 +74,10 @@ const readHermesGatewayDefaults = (): StudioGatewaySettings | null => {
 const normalizeAdapterType = (value: string | undefined): StudioGatewayAdapterType | null => {
   const normalized = value?.trim().toLowerCase();
   if (
-    normalized === "hermes" ||
-    normalized === "hermes-agent" ||
-    normalized === "demo" ||
-    normalized === "local" ||
-    normalized === "hermes3d" ||
-    normalized === "custom"
+    normalized &&
+    (STUDIO_GATEWAY_ADAPTER_TYPES as readonly string[]).includes(normalized)
   ) {
-    return normalized;
+    return normalized as StudioGatewayAdapterType;
   }
   return null;
 };

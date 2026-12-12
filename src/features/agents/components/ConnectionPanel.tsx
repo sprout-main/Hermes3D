@@ -41,6 +41,7 @@ export const ConnectionPanel = ({
     selectedAdapterType === "demo" ||
     selectedAdapterType === "local" ||
     selectedAdapterType === "hermes3d" ||
+    selectedAdapterType === "opencode" ||
     selectedAdapterType === "custom";
   const applyDemoPreset = () => {
     onAdapterTypeChange("demo");
@@ -50,6 +51,9 @@ export const ConnectionPanel = ({
   };
   const applyCustomPreset = () => {
     onAdapterTypeChange("custom");
+  };
+  const applyOpenCodePreset = () => {
+    onAdapterTypeChange("opencode");
   };
   const applyLocalPreset = () => {
     onAdapterTypeChange("local");
@@ -66,7 +70,9 @@ export const ConnectionPanel = ({
           ? "Hermes3D runtime keeps Hermes3D transcript semantics over direct HTTP."
           : selectedAdapterType === "local"
             ? "Local runtime expects a direct orchestrator boundary."
-            : "Custom is a generic runtime endpoint, not a provider-native adapter.";
+            : selectedAdapterType === "opencode"
+              ? "OpenCode backend: run npm run opencode-adapter (auto-starts local OpenCode server) then connect. Default URL ws://localhost:18789."
+              : "Custom is a generic runtime endpoint, not a provider-native adapter.";
 
   return (
     <div className="fade-up-delay flex flex-col gap-3">
@@ -167,6 +173,13 @@ export const ConnectionPanel = ({
           onClick={applyCustomPreset}
         >
           Custom backend
+        </button>
+        <button
+          className="ui-btn-secondary px-3 py-1.5 text-[11px] font-semibold tracking-[0.05em]"
+          type="button"
+          onClick={applyOpenCodePreset}
+        >
+          OpenCode backend
         </button>
       </div>
       {error ? (

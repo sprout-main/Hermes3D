@@ -364,3 +364,124 @@ zones mirror the uniform rects (`src/lib/office/schema.ts:434`-`:439`,
 department zones at `:452`-`:481`); `zone_coo_office` (capacity 1,
 `:483`) is a label only — the real COO room is the `coo-office` room
 above.
+
+## 8. Runtime modes (note, 2026-12-12)
+
+Hermes3D ships three bundled gateway adapters. All three listen on
+`ws://localhost:18789` by default — run one at a time (a second adapter
+on the same port cannot bind). Connect Studio to the one running
+adapter; Studio accepts `adapterType` values `hermes`, `hermes-agent`,
+`demo`, `custom`, or `opencode`.
+
+| Run command | Adapter file | hello-ok `adapterType` | Backend |
+|---|---|---|---|
+| `npm run demo-gateway` | `server/demo-gateway-adapter.js` | `demo` (`:545`) | Mock demo roster (incl. `demo-lead-*`, section 7) — no real agent runtime |
+| `npm run hermes-adapter` | `server/hermes-gateway-adapter.js` | `hermes` (`:1256`) | Real Hermes gateway |
+| `npm run opencode-adapter` | `server/opencode-adapter.js` | `opencode` + `adapterName: "opencode"` (`:1418`-`:1419`, protocol 3) | OpenCode v2 server HTTP API via `opencode serve` |
+
+OpenCode mode (`server/opencode-adapter.js`, verified 2026-12-12;
+`npm run opencode-adapter` in `package.json`): the adapter probes
+`GET /api/info` (health — `GET /api/health` is 404) on the OpenCode
+server (`OPENCODE_SERVER_URL`, default `http://127.0.0.1:4096`) and,
+when unreachable and autostart is on (`OPENCODE_SERVER_AUTOSTART`,
+default true), spawns `opencode serve` itself (`spawn` at
+`server/opencode-adapter.js:384`, readiness deadline 45000 ms at `:413`,
+probe/ensure at `:436`). Probed routes are documented in the file
+header (`:9`-`:33`): agent list, session create/get/list, async prompt,
+the experimental wait, message history (newest-first), interrupt (no
+`/abort` route), model switch, session delete, model/skill lists, and
+the SSE event stream. When the OpenCode server has a password set (env
+names in the header at `:42`-`:48`:
+`OPENCODE_SERVER_PASSWORD`/`OPENCODE_PASSWORD`), every `/api/*` call
+uses HTTP Basic with username `opencode`; the adapter sends it only
+when set and never logs it. `models.list` never forwards model
+`settings` (may contain apiKey values; header `:28`-`:29`).
+
+Agent display mapping (`DISPLAY_MAP` at `server/opencode-adapter.js:155`-`:171`;
+office ids sanitize `/` to `-`, e.g. `strategy-product-manager`, registry
+maps at `:464`-`:466`; `build` is the default agent at `:997`):
+
+| OpenCode agent id | Office name | Title/role |
+|---|---|---|
+| `build` | Avery (COO) | COO (Orchestrator) |
+| `strategy/product-manager` | Sana (Strategy Lead) | Strategy Lead |
+| `architecture/architect` | Mika (Lead Architect) | Lead Architect |
+| `agents/agent-architect` | Theo (Agents Lead) | Agents Lead |
+| `experience/experience-lead` | Lena (Experience Lead) | Experience Lead |
+| `verification/qa-lead` | Omar (Verification Lead) | Verification Lead |
+| `strategy/roadmap-analyst` | Ivy (Roadmap Analyst) | Roadmap Analyst |
+| `architecture/platform-engineer` | Kai (Platform Engineer) | Platform Engineer |
+| `agents/gateway-engineer` | Devi (Gateway Engineer) | Gateway Engineer |
+| `experience/threejs-engineer` | Rin (Three.js Engineer) | Three.js Engineer |
+| `experience/pixel-office-engineer` | Pax (Pixel Engineer) | Pixel Engineer |
+| `verification/code-reviewer` | Rhea (Code Reviewer) | Code Reviewer |
+| `verification/test-engineer` | Tomas (Test Engineer) | Test Engineer |
+| `general` | General (Subagent) | Subagent |
+| `explore` | Explore (Scout) | Scout |
+
+`plan` is skipped (primary read-only planner with no firm charter;
+`build` is the COO entry) and hidden `compaction`/`title`/`summary`
+agents are filtered (`SKIP_AGENT_IDS` at `:173`, filter at `:463`).
+Workspace shown in the office is the OpenCode server's
+`location.directory` (`:475`).
+
+v1 limitations (honest subset — no fake success):
+
+- Only 13 methods are advertised (`IMPLEMENTED_METHODS` at `:136`-`:150`):
+  `agents.list`, `sessions.list`, `sessions.preview`, `sessions.patch`,
+  `sessions.reset`, `chat.send`, `chat.abort`, `chat.history`,
+  `agent.wait`, `status`, `config.get`, `skills.status`, `models.list`.
+  Everything else (`agents.create`/`update`/`delete`/`get`, `files.*`,
+  `config.set`/`patch`, `exec.*`, `cron.*`, `wake`) returns
+  `unsupported_method` (`:986`).
+- Chat is sync-then-emit, not token-streamed: prompt -> experimental
+  wait (`:812`) -> fetch messages -> one delta carrying the full reply
+  text (`:852`-`:855`) + final + presence. The SSE `/api/event` stream
+  is not translated in v1. A failed run emits a chat error event with
+  the server message — never a fake reply.
+- Session registry persists to `~/.hermes/opencode-adapter-sessions.json`
+  (override `OPENCODE_ADAPTER_SESSIONS_FILE`; load at `:245`), tolerant
+  of a corrupt file.
+- `.env` is loaded only via `applyRuntimeEnv` on the startup path
+  (`:1028`-`:1029`), never as an import side effect.
+
+Config env (names and code defaults only, header `:42`-`:48`):
+`OPENCODE_ADAPTER_PORT` (18789), `OPENCODE_SERVER_URL`
+(`http://127.0.0.1:4096`), `OPENCODE_SERVER_AUTOSTART` (true),
+`OPENCODE_BIN`, `OPENCODE_SERVER_PASSWORD`/`OPENCODE_PASSWORD`,
+`OPENCODE_ADAPTER_SESSIONS_FILE`.
+
+Line cites in this section are into `server/opencode-adapter.js`
+unless another file is named. Spec-status row:
+`docs/spec-status.md` (opencode runtime mode).
+
+CR fix pass (2026-12-12, supersedes the v1 autostart, registry, chat,
+hello-event, and `sessions.patch` claims above where they conflict;
+historical line cites above retained, superseded where moved, fresh
+cites for touched claims only): WS `verifyClient` allows absent Origin
+or `http://localhost:*`/`http://127.0.0.1:*` only (`isAllowedWsOrigin`
+at `server/opencode-adapter.js:281`, `verifyClient` at `:1470`;
+hello-ok retains `operator.admin` at `:1434` on localhost trust —
+do not expose the adapter beyond trusted loopback clients). Autostart
+is loopback-only (`isLoopbackHostname` 127.0.0.1/localhost/::1
+bracket-stripped at `:276`, refusal in `spawnAndWait` at `:610`-`:613`;
+the 45000 ms readiness deadline is now at `:664`) and Windows `.ps1`
+shims spawn via `powershell -NoProfile -ExecutionPolicy Bypass -File`
+with `shell:false` (`.ps1` branch at `:545`-`:549`; `.cmd`/`.bat` via
+ComSpec at `:538`-`:543`). Registry writes are atomic (temp file in
+the same directory + `renameSync`; `saveRegistryToDisk` at `:395`,
+rename at `:404`) and corrupt loads quarantine to
+`<file>.corrupt-<timestamp>` (`:382`-`:383`) instead of overwriting
+the sole copy. `ocFetch` defaults to a 30000 ms timeout (`:472`;
+`/wait` passes 180000 at `:1202`) with a 5 MiB capped body read
+(`MAX_RESPONSE_BYTES` at `:259`, `readResponseBodyCapped` at `:420`).
+`chat.send` snapshots the latest pre-prompt assistant id and errors
+when no new assistant reply arrives, rather than replaying a stale
+reply (`snapshotAssistantId` at `:1155`/`:1158`, stale guard at
+`:1222`-`:1223`). `sessions.patch` returns `resErr` `not_found` on an
+unresolvable model with no fabricated resolved model (`:986`/`:990`).
+Hello events are now `chat`/`presence` only (`:1421`).
+
+## 9. OpenCode backend mode (first-class, 2026-12-12)
+
+Hermes3D Studio now treats `opencode` as a first-class backend alongside Hermes/Demo: the OpenCode adapter reports adapterType `opencode`, chat travels the gateway WebSocket (only `custom` uses the HTTP runtime path), and the connect screens offer an OpenCode backend button (`ws://localhost:18789`). Firm agents (sanitized dept-role ids) get synthesized hierarchy profiles, so department leads resolve in the Departments panel and seating in OpenCode mode, and the COO candidate includes the `build` agent.

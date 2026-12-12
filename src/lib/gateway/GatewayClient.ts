@@ -15,6 +15,7 @@ import type {
   StudioSettingsPublic,
 } from "@/lib/studio/settings";
 import {
+  STUDIO_GATEWAY_ADAPTER_TYPES,
   resolveDefaultStudioGatewayProfile,
   resolveStudioGatewayProfiles,
 } from "@/lib/studio/settings";
@@ -170,13 +171,9 @@ const normalizeLocalGatewayDefaults = (value: unknown): StudioGatewaySettings | 
   // client — leave it empty so the connection dialog can prompt if needed.
   const token = typeof raw.token === "string" ? raw.token.trim() : "";
   const adapterType =
-    raw.adapterType === "demo" ||
-    raw.adapterType === "hermes" ||
-    raw.adapterType === "hermes-agent" ||
-    raw.adapterType === "local" ||
-    raw.adapterType === "hermes3d" ||
-    raw.adapterType === "custom"
-      ? raw.adapterType
+    typeof raw.adapterType === "string" &&
+    (STUDIO_GATEWAY_ADAPTER_TYPES as readonly string[]).includes(raw.adapterType)
+      ? (raw.adapterType as StudioGatewayAdapterType)
       : "hermes";
   const profiles = normalizeGatewayProfilesPublic(raw.profiles);
   return { url, token, adapterType, ...(profiles ? { profiles } : {}) };
@@ -198,14 +195,7 @@ const normalizeGatewayProfilesPublic = (
   if (!value || typeof value !== "object") return undefined;
   const raw = value as Partial<Record<StudioGatewayAdapterType, StudioGatewayProfilePublic>>;
   const profiles: Partial<Record<StudioGatewayAdapterType, { url: string; token: string }>> = {};
-  for (const adapterType of [
-    "hermes",
-    "hermes-agent",
-    "demo",
-    "local",
-    "hermes3d",
-    "custom",
-  ] as const) {
+  for (const adapterType of STUDIO_GATEWAY_ADAPTER_TYPES) {
     const profile = normalizeGatewayProfilePublic(raw[adapterType]);
     if (profile) {
       profiles[adapterType] = profile;
@@ -959,7 +949,8 @@ export const useGatewayConnection = (
         hello?.adapterType === "demo" ||
         hello?.adapterType === "hermes" ||
         hello?.adapterType === "hermes-agent" ||
-        hello?.adapterType === "custom"
+        hello?.adapterType === "custom" ||
+        hello?.adapterType === "opencode"
           ? hello.adapterType
           : "hermes";
       setDetectedAdapterType(nextDetectedAdapterType);
