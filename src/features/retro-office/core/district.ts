@@ -1,4 +1,7 @@
-import { SNAP_GRID } from "@/features/retro-office/core/constants";
+import {
+  CANVAS_W,
+  SNAP_GRID,
+} from "@/features/retro-office/core/constants";
 import { snap } from "@/features/retro-office/core/geometry";
 import type { FurnitureItem } from "@/features/retro-office/core/types";
 
@@ -9,7 +12,10 @@ export type DistrictZone = {
   maxY: number;
 };
 
-export const LOCAL_OFFICE_CANVAS_WIDTH = 1800;
+// The local office spans the full canvas width (east wing included).
+// Derived from CANVAS_W so floor, zones, camera target, and snapshot
+// width cannot drift narrower than the furniture again (CR5-01).
+export const LOCAL_OFFICE_CANVAS_WIDTH = CANVAS_W;
 export const LOCAL_OFFICE_CANVAS_HEIGHT = 720;
 
 export const LOCAL_OFFICE_ZONE: DistrictZone = {

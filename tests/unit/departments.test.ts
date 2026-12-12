@@ -23,14 +23,29 @@ import {
   ensureOfficeDepartmentAreas,
   materializeDefaults,
 } from "@/features/retro-office/core/furnitureDefaults";
-import { ITEM_FOOTPRINT } from "@/features/retro-office/core/geometry";
+import {
+  getItemBounds,
+  ITEM_FOOTPRINT,
+} from "@/features/retro-office/core/geometry";
 import type { FurnitureItem } from "@/features/retro-office/core/types";
+import {
+  astar,
+  buildNavGrid,
+  ROAM_POINTS,
+} from "@/features/retro-office/core/navigation";
 import {
   CANVAS_H,
   CANVAS_W,
   DEPARTMENT_AREAS_MIGRATION_KEY,
   QA_LAB_END_X,
 } from "@/features/retro-office/core/constants";
+import {
+  CITY_PATH_ZONE,
+  LOCAL_OFFICE_CANVAS_HEIGHT,
+  LOCAL_OFFICE_CANVAS_WIDTH,
+  LOCAL_OFFICE_ZONE,
+  REMOTE_OFFICE_ZONE,
+} from "@/features/retro-office/core/district";
 import {
   hasDepartmentAreasMigrationApplied,
   markDepartmentAreasMigrationApplied,
@@ -229,7 +244,7 @@ describe("resolveMemberGuidelines", () => {
     expect(guidelines.rules.join("\n")).toContain("Own outcomes");
     expect(guidelines.rules.join("\n")).toContain("Review member work");
     expect(guidelines.rules.join("\n")).toContain("spawn orders");
-    expect(guidelines.rules.join("\n")).toContain("Escalate conflicts to the Team Leader");
+    expect(guidelines.rules.join("\n")).toContain("Escalate conflicts to the COO (Orchestrator)");
     expect(guidelines.rules.map((r) => r.slice(0, 3))).toEqual([
       "1.1",
       "1.2",
@@ -394,6 +409,8 @@ describe("department desk clusters in furnitureDefaults", () => {
 
   it("keeps every department desk inside canvas bounds (CR4-02)", () => {
     const [deskW, deskH] = ITEM_FOOTPRINT.desk_cubicle ?? [100, 55];
+    expect(CANVAS_W).toBe(2400);
+    expect(CANVAS_H).toBe(1800);
     expect(OFFICE_DEPARTMENT_DESKS).toHaveLength(20);
     for (const desk of OFFICE_DEPARTMENT_DESKS) {
       expect(desk.x).toBeGreaterThanOrEqual(0);
@@ -408,6 +425,53 @@ describe("department desk clusters in furnitureDefaults", () => {
     )) {
       expect(desk.x + deskW).toBeLessThanOrEqual(QA_LAB_END_X);
     }
+    // Agents/architecture clusters moved into the east wing (x>=1900,
+    // east of QA_LAB_END_X); other clusters stay west.
+    for (const desk of OFFICE_DEPARTMENT_DESKS.filter(
+      (d) =>
+        d._uid.startsWith("dept-agents-") ||
+        d._uid.startsWith("dept-architecture-"),
+    )) {
+      expect(desk.x).toBeGreaterThanOrEqual(1900);
+    }
+  });
+
+  it("keeps department desks inside LOCAL_OFFICE bounds and snapshot width covering defaults (CR5-01)", () => {
+    const [deskW, deskH] = ITEM_FOOTPRINT.desk_cubicle ?? [100, 55];
+    // Local floor/camera/snapshot all derive from LOCAL_OFFICE_CANVAS_WIDTH
+    // (RetroOffice3D snapshot writer + remote projection source width), so
+    // it must track the full canvas width or east-wing desks fall outside
+    // the local office in default (remote-off) mode.
+    expect(LOCAL_OFFICE_CANVAS_WIDTH).toBe(CANVAS_W);
+    expect(LOCAL_OFFICE_ZONE.maxX).toBe(LOCAL_OFFICE_CANVAS_WIDTH);
+    expect(LOCAL_OFFICE_ZONE.maxY).toBe(LOCAL_OFFICE_CANVAS_HEIGHT);
+    for (const desk of OFFICE_DEPARTMENT_DESKS) {
+      expect(desk.x).toBeGreaterThanOrEqual(LOCAL_OFFICE_ZONE.minX);
+      expect(desk.y).toBeGreaterThanOrEqual(LOCAL_OFFICE_ZONE.minY);
+      expect(desk.x + deskW).toBeLessThanOrEqual(LOCAL_OFFICE_ZONE.maxX);
+      expect(desk.y + deskH).toBeLessThanOrEqual(LOCAL_OFFICE_ZONE.maxY);
+    }
+    // Snapshot width (LOCAL_OFFICE_CANVAS_WIDTH) covers every default
+    // item's right edge; every item except the pre-existing wall-mounted
+    // kanban board (intentionally at y<0 north of the slab) also fits the
+    // local y-range.
+    for (const item of materializeDefaults("office")) {
+      const bounds = getItemBounds(item);
+      expect(bounds.x + bounds.w).toBeLessThanOrEqual(
+        LOCAL_OFFICE_CANVAS_WIDTH,
+      );
+      expect(bounds.y + bounds.h).toBeLessThanOrEqual(
+        LOCAL_OFFICE_CANVAS_HEIGHT,
+      );
+      if (item.type !== "kanban_board") {
+        expect(bounds.y).toBeGreaterThanOrEqual(0);
+      }
+    }
+    // Zone audit after widening: city path sits south of the local office,
+    // remote zone spans the widened width and stays inside CANVAS_H.
+    expect(CITY_PATH_ZONE.minY).toBeGreaterThan(LOCAL_OFFICE_CANVAS_HEIGHT);
+    expect(REMOTE_OFFICE_ZONE.maxX).toBe(LOCAL_OFFICE_CANVAS_WIDTH);
+    expect(REMOTE_OFFICE_ZONE.maxY).toBeLessThanOrEqual(CANVAS_H);
   });
 
   it("ensureOfficeDepartmentAreas fills only missing desks and is idempotent", () => {
@@ -455,5 +519,106 @@ describe("department desk clusters in furnitureDefaults", () => {
         (item) => item._uid === "dept-agents-desk-1",
       ),
     ).toBe(true);
+  });
+
+  it("relocates untouched v1 agents/architecture desks to the east wing (CR5-02)", () => {
+    expect(DEPARTMENT_AREAS_MIGRATION_KEY).toBe(
+      "hermes-office-department-areas-migration-v2",
+    );
+    // v1 default coords (pre-Sprint-5): untouched persisted desks.
+    const v1Desks: FurnitureItem[] = [
+      { _uid: "dept-agents-desk-1", id: "dept-agents-desk-1", type: "desk_cubicle", x: 560, y: 165 },
+      { _uid: "dept-agents-desk-2", id: "dept-agents-desk-2", type: "desk_cubicle", x: 670, y: 165 },
+      { _uid: "dept-agents-desk-3", id: "dept-agents-desk-3", type: "desk_cubicle", x: 560, y: 240 },
+      { _uid: "dept-agents-desk-4", id: "dept-agents-desk-4", type: "desk_cubicle", x: 670, y: 240 },
+      { _uid: "dept-architecture-desk-1", id: "dept-architecture-desk-1", type: "desk_cubicle", x: 600, y: 620 },
+      { _uid: "dept-architecture-desk-2", id: "dept-architecture-desk-2", type: "desk_cubicle", x: 720, y: 620 },
+      { _uid: "dept-architecture-desk-3", id: "dept-architecture-desk-3", type: "desk_cubicle", x: 600, y: 690 },
+      { _uid: "dept-architecture-desk-4", id: "dept-architecture-desk-4", type: "desk_cubicle", x: 720, y: 690 },
+    ];
+    const result = ensureOfficeDepartmentAreas(v1Desks);
+    expect(result).not.toBe(v1Desks);
+    for (const v1 of v1Desks) {
+      const current = OFFICE_DEPARTMENT_DESKS.find((d) => d._uid === v1._uid);
+      const relocated = result.find((i) => i._uid === v1._uid);
+      expect(relocated).toMatchObject({ x: current?.x, y: current?.y });
+      expect(relocated?.x).toBeGreaterThanOrEqual(1900);
+    }
+    // Idempotent: relocated desks are at current coords, never moved again.
+    expect(ensureOfficeDepartmentAreas(result)).toBe(result);
+  });
+
+  it("leaves user-moved department desks at their coords (CR5-02)", () => {
+    const movedAgents: FurnitureItem = {
+      _uid: "dept-agents-desk-1",
+      id: "dept-agents-desk-1",
+      type: "desk_cubicle",
+      x: 561,
+      y: 165,
+    };
+    const movedArchitecture: FurnitureItem = {
+      _uid: "dept-architecture-desk-1",
+      id: "dept-architecture-desk-1",
+      type: "desk_cubicle",
+      x: 600,
+      y: 621,
+    };
+    const result = ensureOfficeDepartmentAreas([movedAgents, movedArchitecture]);
+    expect(result.find((i) => i._uid === "dept-agents-desk-1")).toBe(movedAgents);
+    expect(result.find((i) => i._uid === "dept-architecture-desk-1")).toBe(
+      movedArchitecture,
+    );
+  });
+
+  it("skips filling a missing desk whose target is occupied (CR5-02)", () => {
+    const blocker: FurnitureItem = {
+      _uid: "blocker-1",
+      type: "plant",
+      x: 1950,
+      y: 165,
+    };
+    const result = ensureOfficeDepartmentAreas([blocker]);
+    expect(result[0]).toBe(blocker);
+    expect(result.some((i) => i._uid === "dept-agents-desk-1")).toBe(false);
+    expect(result.filter((i) => i._uid.startsWith("dept-"))).toHaveLength(19);
+  });
+
+  it("relocates under the v2 flag but keeps deletions deleted (phone-booth pattern, CR5-02)", () => {
+    const withDesks = ensureOfficeDepartmentAreas([]);
+    const layout = withDesks
+      .filter((item) => item._uid !== "dept-agents-desk-1")
+      .map((item) =>
+        item._uid === "dept-agents-desk-2" ? { ...item, x: 670, y: 165 } : item,
+      );
+    markDepartmentAreasMigrationApplied();
+    try {
+      const result = ensureOfficeDepartmentAreas(layout);
+      expect(result.some((i) => i._uid === "dept-agents-desk-1")).toBe(false);
+      expect(result.find((i) => i._uid === "dept-agents-desk-2")).toMatchObject({
+        x: 2060,
+        y: 165,
+      });
+    } finally {
+      try {
+        localStorage.removeItem(DEPARTMENT_AREAS_MIGRATION_KEY);
+      } catch {
+        // jsdom storage unavailable; nothing leaked to clean up.
+      }
+    }
+  });
+
+  it("agents/architecture seats are astar-reachable from a roam point (CR5-03)", () => {
+    const grid = buildNavGrid(materializeDefaults("office"));
+    const origin = ROAM_POINTS[0];
+    for (const desk of OFFICE_DEPARTMENT_DESKS.filter(
+      (d) =>
+        d._uid.startsWith("dept-agents-") ||
+        d._uid.startsWith("dept-architecture-"),
+    )) {
+      // Seat point mirrors getDeskLocations in navigation.ts.
+      const seat = { x: desk.x + 40, y: desk.y - 5 };
+      const path = astar(origin.x, origin.y, seat.x, seat.y, grid);
+      expect(path.length, desk._uid).toBeGreaterThan(0);
+    }
   });
 });

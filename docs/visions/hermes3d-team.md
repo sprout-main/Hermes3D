@@ -1,6 +1,6 @@
 # Hermes3D Team: Yggdrasil Blueprint
 
-> "A 3D office that makes AI agents visible — now run by a visible team itself: main thread as Team Leader, five departments as subagents, QA as the signing gate."
+> "A 3D office that makes AI agents visible — now run by a visible team itself: main thread as COO (Orchestrator), five departments as subagents, QA as the signing gate."
 
 ## 1. Current State & Foundations
 
@@ -19,7 +19,7 @@ Weak foundations found by 5 department scouts:
 
 | User-Specified Detail / Constraint | Status | How the Design Honors It |
 |---|---|---|
-| Team Leader = main thread | **Honored** | Leader is the primary OpenCode session; all subagents report to it, none spawn subagents |
+| COO (Orchestrator) = main thread | **Honored** | Leader is the primary OpenCode session; all subagents report to it, none spawn subagents |
 | Subagent members + departments | **Honored** | 5 departments × lead+members as .opencode/agents/<dept>/<role>.md |
 | Yggdrasil as basis | **Honored** | 3-phase process, 6 areas mapped, bundles verified locally, blueprint in docs/visions/ |
 | Frontend only (repo AGENTS.md) | **Respected** | Gateway protocol/Hermes API treated as external contracts in every agent file |
@@ -55,7 +55,7 @@ Positioning: dev team for an OSS 3D agent office. Value measured by spec ledger 
 Event/gateway contract stays external; Studio settings + proxy owned here; ADR for every structural decision.
 
 ### Agent Systems — department: agents
-Supervisor = Team Leader (main thread). Workers = gateway-engineer + adapter owners. Tool layer = gateway protocol adapters + packaged skills.
+Supervisor = COO (Orchestrator, main thread). Workers = gateway-engineer + adapter owners. Tool layer = gateway protocol adapters + packaged skills.
 
 ### User Experience — department: experience
 Rich motion preserved (no reduced-motion downgrades); 3D/2D parity is the measure.
@@ -82,7 +82,7 @@ All verified present under E:/packed/elegant-ui-motion/yggdrasil/bundles/. Rejec
 
 ```mermaid
 graph TD
-    User([User / owner]) --> Leader[Team Leader — main thread]
+    User([User / owner]) --> Leader[COO (Orchestrator) — main thread]
     Leader --> Strategy[strategy]
     Leader --> Arch[architecture]
     Leader --> Agents[agents]

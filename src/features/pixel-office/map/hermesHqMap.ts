@@ -15,7 +15,7 @@ import type {
   PixelZone,
 } from "@/features/pixel-office/types";
 
-export const HQ_COLS = 56;
+export const HQ_COLS = 68;
 export const HQ_ROWS = 42;
 
 type Grid = PixelGroundTile[];
@@ -111,6 +111,8 @@ export const buildHermesHqMap = (): PixelOfficeMap => {
   // Floors. The building interior spans x 6..53, y 2..39.
   // ---------------------------------------------------------------------
   fillRect(ground, "floor_cream", 6, 2, 48, 38);
+  fillRect(ground, "floor_cream", 54, 2, 2, 38); // Corridor between HQ and east wing.
+  fillRect(ground, "floor_white", 57, 2, 9, 38); // East wing (agents/architecture).
   // Left column of rooms.
   fillRect(ground, "carpet_purple", 6, 2, 11, 10); // Meeting room.
   fillRect(ground, "floor_white", 6, 13, 11, 9); // Phone booths.
@@ -127,10 +129,12 @@ export const buildHermesHqMap = (): PixelOfficeMap => {
   // ---------------------------------------------------------------------
   // Walls. Perimeter first, then interior dividers with door gaps.
   // ---------------------------------------------------------------------
-  hWall(ground, 1, 5, 54);
-  hWall(ground, 40, 5, 54);
+  hWall(ground, 1, 5, 66);
+  hWall(ground, 40, 5, 66);
   vWall(ground, 5, 1, 40, [35, 36]); // Entrance on the west side.
-  vWall(ground, 54, 1, 40);
+  vWall(ground, 54, 1, 40, [17, 18, 36, 37]); // Former east wall, now HQ divider.
+  vWall(ground, 56, 1, 40, [17, 18, 36, 37]); // East wing divider.
+  vWall(ground, 66, 1, 40); // New east perimeter.
   // Left column divider (meeting/phone/gym vs. central floor).
   vWall(ground, 17, 2, 39, [17, 18, 36, 37]);
   // Meeting room south wall.
@@ -150,7 +154,7 @@ export const buildHermesHqMap = (): PixelOfficeMap => {
   hWall(ground, 24, 45, 53);
 
   // Window panes along the north facade and key interior walls (Gather-style).
-  windows(ground, 1, [8, 9, 13, 14, 20, 21, 25, 26, 31, 32, 36, 37, 43, 44, 49, 50]);
+  windows(ground, 1, [8, 9, 13, 14, 20, 21, 25, 26, 31, 32, 36, 37, 43, 44, 49, 50, 59, 60, 63, 64]);
   windows(ground, 9, [19, 20, 26, 27, 30, 31, 36, 37]);
   windows(ground, 12, [8, 9, 14, 15]);
   windows(ground, 22, [7, 8, 13, 14]);
@@ -301,6 +305,25 @@ export const buildHermesHqMap = (): PixelOfficeMap => {
     obj("qa_terminal", 47, 31),
     obj("chair", 47, 32, false),
     obj("lamp", 52, 37),
+
+    // East wing: agents pod (north) and architecture pod (south).
+    obj("desk_monitor", 58, 4),
+    obj("desk_monitor", 61, 4),
+    obj("desk_monitor", 58, 7),
+    obj("desk_monitor", 61, 7),
+    obj("chair", 58, 5, false),
+    obj("chair", 61, 5, false),
+    obj("chair", 58, 8, false),
+    obj("chair", 61, 8, false),
+    obj("desk_monitor", 58, 32),
+    obj("desk_monitor", 61, 32),
+    obj("desk_monitor", 58, 35),
+    obj("desk_monitor", 61, 35),
+    obj("chair", 58, 33, false),
+    obj("chair", 61, 33, false),
+    obj("chair", 58, 36, false),
+    obj("chair", 61, 36, false),
+    obj("plant", 64, 20),
   ];
 
   // ---------------------------------------------------------------------
@@ -319,6 +342,14 @@ export const buildHermesHqMap = (): PixelOfficeMap => {
     desk("desk-cx2", 34, 4, 34, 5),
     desk("desk-cx3", 30, 7, 30, 8),
     desk("desk-cx4", 34, 7, 34, 8),
+    desk("desk-east-agents1", 58, 4, 58, 5),
+    desk("desk-east-agents2", 61, 4, 61, 5),
+    desk("desk-east-agents3", 58, 7, 58, 8),
+    desk("desk-east-agents4", 61, 7, 61, 8),
+    desk("desk-east-architecture1", 58, 32, 58, 33),
+    desk("desk-east-architecture2", 61, 32, 61, 33),
+    desk("desk-east-architecture3", 58, 35, 58, 36),
+    desk("desk-east-architecture4", 61, 35, 61, 36),
   ];
 
   // ---------------------------------------------------------------------
@@ -394,6 +425,8 @@ export const buildHermesHqMap = (): PixelOfficeMap => {
     zone("z-lounge", "lounge", "Lounge", 18, 25, 16, 15),
     zone("z-game", "game_room", "Game room", 34, 25, 11, 9),
     zone("z-server", "server", "Server room", 45, 25, 9, 15),
+    zone("z-east-agents", "team_pod", "Agents", 57, 2, 9, 12),
+    zone("z-east-architecture", "team_pod", "Architecture", 57, 28, 9, 12),
   ];
 
   return {

@@ -41,10 +41,10 @@ Charter: QA gate and compliance — nothing is done until lint/typecheck/tests/s
 
 ## 4. Reporting Line
 - Reports to: verification/qa-lead
-- Escalates to: Team Leader (main thread) · User is final approver for scope changes
+- Escalates to: COO (Orchestrator, main thread) · User is final approver for scope changes
 
 ## 5. Spawn Protocol
-- Never spawn (mode: subagent, no subagent allow). Request help via verification/qa-lead; the Team Leader escalates with a spawnMetadata / buildSpawnOrder packet if needed.
+- Never spawn (mode: subagent, no subagent allow). Request help via verification/qa-lead; the COO (Orchestrator) escalates with a spawnMetadata / buildSpawnOrder packet if needed.
 
 ## 6. Owned Paths
 - tests/**
@@ -55,7 +55,7 @@ Charter: QA gate and compliance — nothing is done until lint/typecheck/tests/s
 
 ## 7. Boundaries
 - Frontend only: gateway protocol and Hermes HTTP API are read-only external contracts; never edit a backend here. Canonical docs are docs/*.md (not docs/office_sys/* duplicates).
-- Never edit or print .env or tokens/secrets (read **/.env.example only); no git commit/push without Team Leader/User approval.
+- Never edit or print .env or tokens/secrets (read **/.env.example only); no git commit/push without COO (Orchestrator)/User approval.
 
 ## 8. Output (Honey Format)
 - Minimum code satisfying the spec, then exact metrics: pass/fail counts per command, 0 lint errors introduced, build status -> done. If blocked: Conflict: [spec] vs [existing]. Which wins?

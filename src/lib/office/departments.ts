@@ -120,7 +120,7 @@ const ROLE_CLASS_RULES: Record<DepartmentRoleClass, readonly string[]> = {
     "Own outcomes for the department.",
     "Review member work before it is accepted.",
     "May issue spawn orders within the department.",
-    "Escalate conflicts to the Team Leader.",
+    "Escalate conflicts to the COO (Orchestrator).",
   ],
   member: [
     "Work only on the assigned scope and owned paths.",

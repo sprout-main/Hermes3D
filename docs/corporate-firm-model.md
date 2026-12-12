@@ -1,6 +1,6 @@
 # Hermes3D Corporate Firm Model
 
-> The department structure defined in `TEAM_PLAN.md` (Team Leader + five
+> The department structure defined in `TEAM_PLAN.md` (COO (Orchestrator) + five
 > departments) is mirrored inside the Hermes3D office itself: hierarchy team
 > ids already equal department ids (`DEFAULT_OFFICE_TEAMS` in
 > `src/lib/office/hierarchy.ts`), and each department has a demo lead agent
@@ -11,12 +11,12 @@
 The firm has one owner, one executive, five department leads, and department
 members:
 
-**User (owner) -> Team Leader (main thread, executive) -> 5 Department Leads
+**User (owner) -> COO (Orchestrator) (main thread, executive) -> 5 Department Leads
 (managers/leads) -> Members**
 
 - **User — owner.** Sets goals, approves the work, receives the final report.
   No commit/push without user approval.
-- **Team Leader (main thread) — executive.** The primary OpenCode session. Owns
+- **COO (Orchestrator, main thread) — executive.** The primary OpenCode session. Owns
   decomposition, cross-department handoff, the spawn relay for subagent leads
   (see section 4), final verification, and reporting to the User. Department
   leads never edit across departments; handoff goes through the Leader.
@@ -31,14 +31,14 @@ members:
   like the others, but it additionally acts as the firm's internal
   QA/compliance gate: every workstream routes through code review and tests
   there, and `verification/qa-lead` signs a workstream ready or not-ready
-  back to the Team Leader. Only the Leader may then report it done to the User.
+  back to the COO (Orchestrator). Only the Leader may then report it done to the User.
 
 ## 2. Org chart
 
 ```mermaid
 flowchart TD
     User["User<br/>(owner)"]
-    Leader["Team Leader — main thread<br/>(executive)"]
+    Leader["COO (Orchestrator) — main thread<br/>(executive)"]
     User --> Leader
 
     subgraph strategy[D1 · strategy — meeting_room · #f59e0b]
@@ -77,11 +77,11 @@ flowchart TD
     Leader --> LeadE
     Leader --> LeadV
 
-    Leader -.->|"via Team Leader when lead is subagent<br/>(spawn relay, Path B)"| MemS
-    Leader -.->|"via Team Leader when lead is subagent"| MemA
-    Leader -.->|"via Team Leader when lead is subagent"| MemG
-    Leader -.->|"via Team Leader when lead is subagent"| MemE1
-    Leader -.->|"via Team Leader when lead is subagent"| MemV2
+    Leader -.->|"via COO (Orchestrator) when lead is subagent<br/>(spawn relay, Path B)"| MemS
+    Leader -.->|"via COO (Orchestrator) when lead is subagent"| MemA
+    Leader -.->|"via COO (Orchestrator) when lead is subagent"| MemG
+    Leader -.->|"via COO (Orchestrator) when lead is subagent"| MemE1
+    Leader -.->|"via COO (Orchestrator) when lead is subagent"| MemV2
 
     LeadS -.->|"reviewed work"| LeadV
     LeadA -.->|"reviewed work"| LeadV
@@ -112,7 +112,7 @@ boundaries are explicit.
 | Role class | canDelegate | canReview | canApprove | canCallMeetings | spawn |
 |---|:---:|:---:|:---:|:---:|---|
 | owner | yes | yes | yes | yes | yes — orders any department |
-| executive (Team Leader) | yes | yes | yes | yes | yes — any department, direct, plus relay for subagent leads (Path B) |
+| executive (COO (Orchestrator)) | yes | yes | yes | yes | yes — any department, direct, plus relay for subagent leads (Path B) |
 | manager (department lead) | yes | yes | no | yes | yes — only the resolved department lead (resolveDepartmentLeadId), own department, Path A or B; non-resolved manager: no |
 | lead (department lead / senior member) | yes | yes | no | yes | yes — only the resolved department lead (resolveDepartmentLeadId), own department, Path A or B; non-resolved lead: no |
 | member | no | no | no | no | no — works its packet, reports to lead |
@@ -143,7 +143,7 @@ Notes:
 
 ## 4. Spawn-by-order protocol
 
-1. **Leader assigns outcome.** The Team Leader decomposes the user request and
+1. **Leader assigns outcome.** The COO (Orchestrator) decomposes the user request and
    assigns one outcome per workstream to a department lead.
 2. **Lead issues a spawn order packet.** The lead assesses capacity and issues
    a packet containing: role, task, owned paths, a guidelines reference
@@ -156,7 +156,7 @@ Notes:
      edit.
    - **Path B — lead is a subagent.** A lead spawned as a subagent cannot
      spawn (OpenCode platform constraint: subagents cannot launch subagents).
-     Its packet goes to the Team Leader (main thread), who spawns the member
+     Its packet goes to the COO (Orchestrator, main thread), who spawns the member
      with the same packet. The relay is recorded as a spawn log entry in the
      packet, so the member's instructions and accountability line are
      unchanged.
@@ -165,7 +165,7 @@ Notes:
 5. **Lead reviews, verification gates.** The lead reviews the member's work
    and routes it to verification: `code-reviewer` -> `test-engineer` ->
    `qa-lead` gate (ready / not-ready).
-6. **Leader verifies and reports.** The Team Leader re-verifies the evidence
+6. **Leader verifies and reports.** The COO (Orchestrator) re-verifies the evidence
    and reports to the User. No commit/push without user approval.
 
 ### Honest constraint: what enforces what

@@ -55,7 +55,7 @@ describe("department guidelines (firm-level verification seed)", () => {
       "1.2 Own outcomes for the department.",
       "1.3 Review member work before it is accepted.",
       "1.4 May issue spawn orders within the department.",
-      "1.5 Escalate conflicts to the Team Leader.",
+      "1.5 Escalate conflicts to the COO (Orchestrator).",
     ]);
   });
 

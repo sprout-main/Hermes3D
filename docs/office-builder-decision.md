@@ -1,6 +1,6 @@
 # Office Builder Decision
 
-Status: decision-ready note for Team Leader. Scope: why the published office-builder map is not rendered at `/office` today, and what wiring it would take. Verification: `tests/unit/officeBuilderDisconnect.test.ts` (tripwire — passes today; must be rewritten to assert consumption when wiring lands).
+Status: decision-ready note for COO (Orchestrator). Scope: why the published office-builder map is not rendered at `/office` today, and what wiring it would take. Verification: `tests/unit/officeBuilderDisconnect.test.ts` (tripwire — passes today; must be rewritten to assert consumption when wiring lands).
 
 ## Evidence
 

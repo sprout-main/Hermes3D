@@ -10,7 +10,7 @@ import {
   QA_LAB_X,
   WALL_THICKNESS,
 } from "@/features/retro-office/core/constants";
-import { nextUid } from "@/features/retro-office/core/geometry";
+import { getItemBounds, nextUid } from "@/features/retro-office/core/geometry";
 import {
   hasAtmMigrationApplied,
   hasDepartmentAreasMigrationApplied,
@@ -464,14 +464,21 @@ const DEFAULT_LOBBY_FURNITURE: FurnitureSeed[] = [
 // 100x55 (geometry.ts), so cluster origins keep >=4 units clear of existing
 // large furniture and desks; existing furniture is never moved.
 // - strategy: west-north, near the meeting round table / meeting seats
-// - architecture: south band east of the server room (x0-230, y560-720)
-// - agents: north bay (560-770, 140-270), opposite architecture's south bay
+// - architecture: east wing south (x1950 base, y590-660; bottom 715 stays
+//   inside the 720-tall local office, CR5-01), east of the QA lab end wall
+//   (QA_LAB_END_X=1534), reachable around that wall's south end
+// - agents: east wing north (x1950 base, y165-240), east of the QA lab end
+//   wall, reachable only via the south loop around that wall's south end
+//   (y680): the wall's north end (y40) is sealed in buildNavGrid
+//   (navigation.ts) by the top border row plus the wall's nav padding,
+//   so there is no north approach (CR5-03, astar-verified in tests)
 // - experience: row between the desk rows at y400, near the jukebox (20,380)
 // - verification: single column inside the QA lab, west of the QA lab
 //   end wall (QA_LAB_END_X=1534, a full-height wall with no door east of
-//   it, so the previous far-east strip was sealed and overflowed the
-//   1800-wide canvas); x=1420 + desk width 100 stays <=1534 and reachable
-//   via the QA lab west door. CR4-02.
+//   it); x=1420 + desk width 100 stays <=1534 and reachable via the QA lab
+//   west door. CR4-02. No pre-existing default furniture sits at x>=1900
+//   (max default x was 1792, the legacy QA wall), so the east-wing agents/
+//   architecture clusters overlap no existing footprint.
 export const OFFICE_DEPARTMENT_DESK_ID_PREFIX = "dept-";
 
 const departmentDesk = (
@@ -534,14 +541,14 @@ const DEPARTMENT_DESK_ITEMS: FurnitureItem[] = [
   departmentDesk("strategy", 2, 340, 185),
   departmentDesk("strategy", 3, 225, 245),
   departmentDesk("strategy", 4, 340, 245),
-  departmentDesk("architecture", 1, 600, 620),
-  departmentDesk("architecture", 2, 720, 620),
-  departmentDesk("architecture", 3, 600, 690),
-  departmentDesk("architecture", 4, 720, 690),
-  departmentDesk("agents", 1, 560, 165),
-  departmentDesk("agents", 2, 670, 165),
-  departmentDesk("agents", 3, 560, 240),
-  departmentDesk("agents", 4, 670, 240),
+  departmentDesk("architecture", 1, 1950, 590),
+  departmentDesk("architecture", 2, 2070, 590),
+  departmentDesk("architecture", 3, 1950, 660),
+  departmentDesk("architecture", 4, 2070, 660),
+  departmentDesk("agents", 1, 1950, 165),
+  departmentDesk("agents", 2, 2060, 165),
+  departmentDesk("agents", 3, 1950, 240),
+  departmentDesk("agents", 4, 2060, 240),
   departmentDesk("experience", 1, 110, 400),
   departmentDesk("experience", 2, 230, 400),
   departmentDesk("experience", 3, 350, 400),
@@ -551,6 +558,42 @@ const DEPARTMENT_DESK_ITEMS: FurnitureItem[] = [
   departmentDesk("verification", 3, 1420, 370),
   departmentDesk("verification", 4, 1420, 500),
 ];
+
+// Pre-relocation (v1 migration) coords for the agents/architecture
+// clusters, which moved to the east wing in Sprint 5. A persisted desk
+// still sitting EXACTLY at its v1 coords is an untouched default and is
+// relocated to its DEPARTMENT_DESK_ITEMS coords (phone-booth pattern in
+// ensureOfficePhoneBooth); a desk at any other coords was user-moved and
+// stays put. CR5-02.
+const PREVIOUS_DEPARTMENT_DESK_ITEMS: FurnitureItem[] = [
+  departmentDesk("architecture", 1, 600, 620),
+  departmentDesk("architecture", 2, 720, 620),
+  departmentDesk("architecture", 3, 600, 690),
+  departmentDesk("architecture", 4, 720, 690),
+  departmentDesk("agents", 1, 560, 165),
+  departmentDesk("agents", 2, 670, 165),
+  departmentDesk("agents", 3, 560, 240),
+  departmentDesk("agents", 4, 670, 240),
+];
+
+const PREVIOUS_DEPARTMENT_DESK_BY_UID = new Map(
+  PREVIOUS_DEPARTMENT_DESK_ITEMS.map((desk) => [desk._uid, desk]),
+);
+
+const CURRENT_DEPARTMENT_DESK_BY_UID = new Map(
+  DEPARTMENT_DESK_ITEMS.map((desk) => [desk._uid, desk]),
+);
+
+const boundsOverlap = (
+  a: { x: number; y: number; w: number; h: number },
+  b: { x: number; y: number; w: number; h: number },
+) =>
+  a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+const deskOverlapsExisting = (desk: FurnitureItem, items: FurnitureItem[]) => {
+  const deskBounds = getItemBounds(desk);
+  return items.some((item) => boundsOverlap(deskBounds, getItemBounds(item)));
+};
 
 /** All department cluster desks (CR4-02 bounds guard reads this list). */
 export const OFFICE_DEPARTMENT_DESKS: readonly FurnitureItem[] =
@@ -647,11 +690,11 @@ const DEFAULT_FURNITURE: FurnitureSeed[] = [
   { type: "trash", x: 830, y: 20 },
   { type: "plant", x: 40, y: 40 },
   { type: "plant", x: 660, y: 30 },
-  { type: "plant", x: 340, y: 700 },
+  { type: "plant", x: 340, y: 690 },
   { type: "plant", x: 450, y: 450 },
   { type: "plant", x: 1090, y: 310 },
   { type: "plant", x: 1100, y: 490 },
-  { type: "plant", x: 530, y: 700 },
+  { type: "plant", x: 530, y: 690 },
   ...DEFAULT_SERVER_ROOM_ITEMS,
   ...DEFAULT_GYM_ITEMS,
   ...DEFAULT_QA_LAB_ITEMS,
@@ -911,23 +954,53 @@ export const ensureOfficeQaLab = (items: FurnitureItem[]): FurnitureItem[] => {
 };
 
 /**
- * Adds any missing department cluster desks (stable _uid/id) to a layout.
- * Idempotent per desk: desks already present by _uid or id are skipped, so
- * existing furniture (including user-moved department desks) is untouched.
- * Fresh default layouts already include the clusters via
+ * Relocates untouched v1 department desks and adds any missing department
+ * cluster desks (stable _uid/id) to a layout.
+ *
+ * Relocation (CR5-02, migration v2): following the phone-booth pattern in
+ * ensureOfficePhoneBooth, a desk whose stable id matches and whose coords
+ * EXACTLY equal its v1 default coords is moved to its current (east-wing)
+ * coords; the migration flag does not gate relocation. A desk at any
+ * other coords was user-moved and is untouched. Idempotent per desk:
+ * desks already present by _uid or id are never duplicated.
+ *
+ * Fill: missing desks are added unless the v2 migration flag is marked
+ * (on mount, as with atm/gym/qa), so deliberate deletions stay deleted.
+ * Before adding, each missing desk's bounds are checked against the
+ * existing layout (getItemBounds AABB); an occupied target is skipped
+ * silently. Fresh default layouts already include the clusters via
  * materializeDefaults; this covers persisted layouts that predate them.
- * Same materialization path as the other ensure* helpers: callers chain it
- * with them (e.g. RetroOffice3D buildInitialFurnitureLayout). Like the other
- * migration-flagged ensures, once the migration flag is marked (on mount,
- * as with atm/gym/qa), missing desks are NOT resurrected, so deliberate
- * deletions stay deleted.
+ * Same materialization path as the other ensure* helpers: callers chain
+ * it with them (e.g. RetroOffice3D buildInitialFurnitureLayout).
  */
 export const ensureOfficeDepartmentAreas = (
   items: FurnitureItem[],
 ): FurnitureItem[] => {
-  const presentUids = new Set(items.map((item) => item._uid));
+  let didRelocate = false;
+  const relocatedItems = items.map((item) => {
+    const stableId =
+      item._uid ??
+      (typeof item.id === "string" && item.id.length > 0 ? item.id : undefined);
+    if (!stableId) return item;
+    const previous = PREVIOUS_DEPARTMENT_DESK_BY_UID.get(stableId);
+    const current = CURRENT_DEPARTMENT_DESK_BY_UID.get(stableId);
+    if (
+      previous &&
+      current &&
+      item.x === previous.x &&
+      item.y === previous.y &&
+      (item.x !== current.x || item.y !== current.y)
+    ) {
+      didRelocate = true;
+      return { ...item, x: current.x, y: current.y };
+    }
+    return item;
+  });
+  const baseItems = didRelocate ? relocatedItems : items;
+
+  const presentUids = new Set(baseItems.map((item) => item._uid));
   const presentIds = new Set(
-    items
+    baseItems
       .map((item) => item.id)
       .filter((id): id is string => typeof id === "string" && id.length > 0),
   );
@@ -936,7 +1009,11 @@ export const ensureOfficeDepartmentAreas = (
       !presentUids.has(desk._uid) &&
       !(typeof desk.id === "string" && presentIds.has(desk.id)),
   );
-  if (missing.length === 0) return items;
-  if (hasDepartmentAreasMigrationApplied()) return items;
-  return [...items, ...missing.map((desk) => ({ ...desk }))];
+  if (missing.length === 0) return baseItems;
+  if (hasDepartmentAreasMigrationApplied()) return baseItems;
+  const fillable = missing.filter(
+    (desk) => !deskOverlapsExisting(desk, baseItems),
+  );
+  if (fillable.length === 0) return baseItems;
+  return [...baseItems, ...fillable.map((desk) => ({ ...desk }))];
 };

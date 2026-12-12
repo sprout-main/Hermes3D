@@ -14,7 +14,8 @@ const agents = new Map([
     {
       id: "demo-orchestrator",
       name: "Avery",
-      role: "Orchestrator",
+      title: "COO (Orchestrator)",
+      role: "COO (Orchestrator)",
       workspace: "/demo/orchestrator",
     },
   ],
@@ -158,12 +159,12 @@ function buildDemoReply(agent, message) {
   const normalized = message.trim();
   const compactMessage = normalized.replace(/\s+/g, " ").trim();
   const greetingOnly = /^(hi|hello|hey|yo|sup|what'?s up|how are you)[!.? ]*$/i.test(compactMessage);
-  const opening =
-    agent.role === "Orchestrator"
-      ? `${agent.name} here. Demo office is live and the team is synced.`
-      : `${agent.name} checking in from the ${agent.role.toLowerCase()} desk.`;
+  const isOrchestrator = (agent.role || "").includes("Orchestrator");
+  const opening = isOrchestrator
+    ? `${agent.name} here. Demo office is live and the team is synced.`
+    : `${agent.name} checking in from the ${agent.role.toLowerCase()} desk.`;
   if (greetingOnly) {
-    return agent.role === "Orchestrator"
+    return isOrchestrator
       ? `${opening} I can coordinate the room, sketch a plan, or hand work to Research and Builder.`
       : `${opening} Give me a concrete task and I will respond in-character with a focused next step.`;
   }
@@ -225,6 +226,15 @@ async function handleMethod(method, params, id, sendEvent) {
           const title = agent.role && agent.role.trim() ? agent.role.trim() : patternTitle;
           agent.title = title;
           agent.description = `${title} — ${leadDepartment} department (${label.place}) — ${label.charter}`;
+        } else if (agent.id === "demo-orchestrator") {
+          if ((agent.role || "").includes("Orchestrator")) {
+            agent.title = "COO (Orchestrator)";
+          } else if (agent.role && agent.role.trim()) {
+            agent.title = agent.role.trim();
+          } else {
+            delete agent.title;
+          }
+          delete agent.description;
         } else {
           delete agent.title;
           delete agent.description;

@@ -9,6 +9,7 @@
 
 import { describe, expect, it } from "vitest";
 
+import { CANVAS_W } from "@/features/retro-office/core/constants";
 import { astar, buildNavGrid } from "@/features/retro-office/core/navigation";
 
 // ---------------------------------------------------------------------------
@@ -42,11 +43,11 @@ function setCell(
 
 // ---------------------------------------------------------------------------
 // The real nav grid dimensions used by astar() internally.
-// CANVAS_W = 1800, CANVAS_H = 720, GRID_CELL = 25
-// GRID_COLS = ceil(1800/25) = 72, GRID_ROWS = ceil(720/25) = 29
+// CANVAS_W from constants (2400), CANVAS_H = 720, GRID_CELL = 25
+// GRID_COLS = ceil(CANVAS_W/25) = 96, GRID_ROWS = ceil(720/25) = 29
 // ---------------------------------------------------------------------------
 const GRID_CELL = 25;
-const GRID_COLS = 72; // Math.ceil(1800 / 25)
+const GRID_COLS = Math.ceil(CANVAS_W / GRID_CELL);
 const GRID_ROWS = 29; // Math.ceil(720 / 25)
 
 // ---------------------------------------------------------------------------

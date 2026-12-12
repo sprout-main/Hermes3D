@@ -113,6 +113,12 @@ describe("demo-gateway-adapter", () => {
       expect(lead.title).toBe(label);
       expect(lead.description).toContain(label);
     }
+    const orchestrator = payload.agents.find(
+      (agent) => agent.id === "demo-orchestrator"
+    );
+    expect(orchestrator?.name).toBe("Avery");
+    expect(orchestrator?.role).toBe("COO (Orchestrator)");
+    expect(orchestrator?.title).toBe("COO (Orchestrator)");
   });
 
   it("creates_then_deletes_an_agent_via_agents_create (spawn path)", async () => {
@@ -194,6 +200,125 @@ describe("demo-gateway-adapter", () => {
     expect(probe?.title).toBeUndefined();
     expect(probe?.description).toBeUndefined();
     await handleMethod("agents.delete", { agentId }, "47", () => {});
+  });
+
+  it("preserves_coo_orchestrator_title_on_update_and_follows_non_orchestrator_role", async () => {
+    const readOrchestrator = async (id: string) => {
+      const listed = await handleMethod("agents.list", {}, id, () => {});
+      const payload = (
+        listed as {
+          payload: {
+            defaultId: string;
+            agents: Array<{
+              id: string;
+              name: string;
+              role: string;
+              title?: string;
+            }>;
+          };
+        }
+      ).payload;
+      return {
+        defaultId: payload.defaultId,
+        orchestrator: payload.agents.find(
+          (agent) => agent.id === "demo-orchestrator"
+        ),
+      };
+    };
+
+    await handleMethod(
+      "agents.update",
+      { agentId: "demo-orchestrator", name: "Avery Renamed" },
+      "50",
+      () => {}
+    );
+    let result = await readOrchestrator("51");
+    expect(result.defaultId).toBe("demo-orchestrator");
+    expect(result.orchestrator?.name).toBe("Avery Renamed");
+    expect(result.orchestrator?.role).toBe("COO (Orchestrator)");
+    expect(result.orchestrator?.title).toBe("COO (Orchestrator)");
+
+    await handleMethod(
+      "agents.update",
+      { agentId: "demo-orchestrator", role: "Orchestrator" },
+      "52",
+      () => {}
+    );
+    result = await readOrchestrator("53");
+    expect(result.orchestrator?.role).toBe("Orchestrator");
+    expect(result.orchestrator?.title).toBe("COO (Orchestrator)");
+
+    await handleMethod(
+      "agents.update",
+      { agentId: "demo-orchestrator", role: "Acting Lead" },
+      "54",
+      () => {}
+    );
+    result = await readOrchestrator("55");
+    expect(result.orchestrator?.role).toBe("Acting Lead");
+    expect(result.orchestrator?.title).toBe("Acting Lead");
+
+    await handleMethod(
+      "agents.update",
+      {
+        agentId: "demo-orchestrator",
+        name: "Avery",
+        role: "COO (Orchestrator)",
+      },
+      "56",
+      () => {}
+    );
+    result = await readOrchestrator("57");
+    expect(result.orchestrator?.name).toBe("Avery");
+    expect(result.orchestrator?.role).toBe("COO (Orchestrator)");
+    expect(result.orchestrator?.title).toBe("COO (Orchestrator)");
+  });
+
+  it("routes_main_session_chat_to_the_coo_orchestrator", async () => {
+    type ChatFrame = {
+      payload?: { state?: string; message?: { content?: string } };
+    };
+    const events: ChatFrame[] = [];
+    await handleMethod(
+      "chat.send",
+      { sessionKey: "agent:demo-orchestrator:main", message: "hello" },
+      "60",
+      (frame: ChatFrame) => {
+        events.push(frame);
+      }
+    );
+    for (
+      let attempt = 0;
+      attempt < 100 &&
+      !events.some((event) => event.payload?.state === "final");
+      attempt += 1
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const finalContent = events.find(
+      (event) => event.payload?.state === "final"
+    )?.payload?.message?.content;
+    expect(finalContent).toContain(
+      "Avery here. Demo office is live and the team is synced."
+    );
+    expect(finalContent).toContain("I can coordinate the room");
+    expect(finalContent).not.toContain("checking in from");
+    const history = await handleMethod(
+      "chat.history",
+      { sessionKey: "agent:demo-orchestrator:main" },
+      "61",
+      () => {}
+    );
+    const messages = (
+      history as {
+        payload: { messages: Array<{ role: string; content: string }> };
+      }
+    ).payload.messages;
+    expect(messages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ role: "assistant" }),
+      ])
+    );
   });
 
   it("rejects_unknown_methods_with_unsupported_method", async () => {

@@ -1,12 +1,14 @@
 # Hermes3D Team Plan
 
-> Team Leader = main thread (this OpenCode session). Subagent members = department agents below.
+> **Nomenclature (2026-12-12):** The main thread is the **COO (Chief Operating Officer)** — title COO, function Orchestrator (matches the gateway `demo-orchestrator`/orchestrator tool-loop naming). The user is **Founder/Owner (CEO)**. Department leads are Directors/Managers; "Team Leader" in Sprint 1-4 history below refers to the same COO role.
+
+> COO (Orchestrator) = main thread (this OpenCode session). Subagent members = department agents below.
 > Basis: Yggdrasil skill at `E:/packed/elegant-ui-motion/yggdrasil/SKILL.md` (3-phase process, 6 areas, 58 bundles, Honey protocol) + Hermes3D `docs/hierarchy-and-teams-spec.md`.
 > Blueprint: `docs/visions/hermes3d-team.md`
 
 ```mermaid
 graph TD
-    User([User — owner]) --> Leader[Team Leader — main thread · executive]
+    User([User — owner]) --> Leader[COO (Orchestrator) — main thread · executive]
     Leader --> S[strategy/product-manager · manager]
     Leader --> A[architecture/architect · lead]
     Leader --> G[agents/agent-architect · lead]
@@ -37,9 +39,9 @@ graph TD
 | verification | Engineering & Verification | agentic-bundle-aas-qa-test-automation | verification/qa-lead | verification/code-reviewer, verification/test-engineer |
 | revenue | Revenue Model | — | **HOLD** | No department until monetization is a real goal. Hermes3D is an MIT open-source frontend; inventing billing now would be padding. |
 
-Agent definitions: `.opencode/agents/<department>/<role>.md` (IDs are the nested paths, e.g. `verification/code-reviewer`). Mode: subagent, inherit session model, cannot spawn subagents.
+Agent definitions: `.opencode/agents/<department>/<role>.md` (IDs are the nested paths, e.g. `verification/code-reviewer`). Leads: mode all (spawn-scoped to own department), members: mode subagent spawn-locked; all inherit session model. See Sprint 4 firm standard.
 
-## Dispatch protocol (Team Leader rules)
+## Dispatch protocol (COO (Orchestrator) rules)
 
 1. Leader decomposes user request → assigns ONE department lead per workstream (parallel across departments, sequential inside one).
 2. Leads/members work only in their owned paths (see each agent file). Cross-department handoff goes through the Leader, never peer-to-peer edits.
@@ -102,10 +104,15 @@ Ask the main thread e.g.: "Have verification/code-reviewer review the agents dep
 - agents: demo gateway department-lead roster (demo-lead-<dept>), spawn-by-order UI from roster leads (packet -> create modal prefill -> profile apply on submit -> guidelines+task delivered to created agent), stale-packet lifecycle fixes, adapter agents.update label refresh.
 - architecture: validated single department resolver in hierarchy.ts, corporate firm model doc (docs/corporate-firm-model.md) with authority matrix and spawn protocol.
 - verification: firm agent-file guards (modes, own-department spawn permission sets, charter anchors), department guidelines/spawn tests, spawn lifecycle guards.
-- firm standard: all 12 .opencode agent files rewritten - department charter, numbered Member Rules, authority flags, reporting line, spawn protocol; leads mode:all spawn-scoped to own department, members mode:subagent spawn-locked. OpenCode constraint honored: subagents cannot spawn subagents, so a lead running as primary spawns directly (Path A) and a spawned lead sends its spawn packet to the Team Leader who spawns on its order (Path B, logged in packet).
+- firm standard: all 12 .opencode agent files rewritten - department charter, numbered Member Rules, authority flags, reporting line, spawn protocol; leads mode:all spawn-scoped to own department, members mode:subagent spawn-locked. OpenCode constraint honored: subagents cannot spawn subagents, so a lead running as primary spawns directly (Path A) and a spawned lead sends its spawn packet to the COO (Orchestrator) who spawns on its order (Path B, logged in packet).
 
 ### Remaining follow-ups (Sprint 5 candidates)
 - Full builder furniture/layout port into /office + PixelOffice2D seating parity + seatAnchor/facing geometry.
 - True live-layout desk universe for custom layouts (current universe: renderer default desks union settings keys).
 - Chat-text delegation gateway-side gating; canReview enforcement surface (display-only today).
 - AgentCreateModal role/description fields for spawn packets (banner + chat delivery landed instead).
+
+## Sprint 5 (completed 2026-12-12)
+
+- COO nomenclature: main thread title is COO (Chief Operating Officer), function Orchestrator (demo-orchestrator id retained for protocol compat, display role COO (Orchestrator)); User is Founder/Owner (CEO).
+- HQ expansion: 3D canvas 1800->2400 east wing (agents/architecture clusters relocated, local floor/camera/snapshot derived from CANVAS_W), Pixel HQ 56->68 cols east wing with Agents/Architecture zones, signature-match relocation migration v2 for persisted layouts, astar reachability tests.

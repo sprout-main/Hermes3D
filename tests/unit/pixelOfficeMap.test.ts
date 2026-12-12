@@ -3,7 +3,11 @@
 
 import { describe, expect, it } from "vitest";
 
-import { buildHermesHqMap } from "@/features/pixel-office/map/hermesHqMap";
+import {
+  HQ_COLS,
+  HQ_ROWS,
+  buildHermesHqMap,
+} from "@/features/pixel-office/map/hermesHqMap";
 import { buildPixelNavGrid, tileCenter } from "@/features/pixel-office/map/navGrid";
 import { astar2D } from "@/lib/office/pathfinding";
 
@@ -77,6 +81,30 @@ describe("hermes hq pixel map integrity", () => {
       expect(zone.ty + zone.th, `zone ${zone.id} bottom edge`).toBeLessThanOrEqual(
         map.rows,
       );
+    }
+  });
+
+  it("expands to 68 cols with a reachable east wing behind the x=56 wall", () => {
+    expect(HQ_COLS).toBe(68);
+    expect(HQ_ROWS).toBe(42);
+    expect(map.cols).toBe(68);
+    expect(map.rows).toBe(42);
+    expect(map.ground).toHaveLength(68 * 42);
+    expect(map.desks).toHaveLength(20);
+    expect(map.zones).toHaveLength(13);
+    const tile = (tx: number, ty: number) => map.ground[ty * map.cols + tx];
+    expect(tile(56, 10)).toBe("wall");
+    expect(tile(56, 17)).not.toBe("wall");
+    expect(tile(56, 18)).not.toBe("wall");
+    expect(tile(54, 10)).toBe("wall");
+    expect(tile(60, 10)).toBe("floor_white");
+    const eastDesks = map.desks.filter((desk) =>
+      desk.id.startsWith("desk-east-"),
+    );
+    expect(eastDesks).toHaveLength(8);
+    for (const desk of eastDesks) {
+      expect(desk.deskTx).toBeGreaterThanOrEqual(57);
+      expect(reachableFromSpawn(desk.seatTx, desk.seatTy)).toBe(true);
     }
   });
 
