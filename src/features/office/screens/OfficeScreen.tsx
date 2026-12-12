@@ -115,6 +115,9 @@ import { useConfigMutationQueue } from "@/features/agents/operations/useConfigMu
 import {
   RUNTIME_SYNC_DEFAULT_HISTORY_LIMIT,
   RUNTIME_SYNC_MAX_HISTORY_LIMIT,
+  resolveRuntimeSyncFocusedHistoryLoadIntent,
+  resolveRuntimeSyncLoadMoreHistoryLimit,
+  runtimeSyncHistoryLoadKey,
 } from "@/features/agents/operations/runtimeSyncControlWorkflow";
 import {
   TRANSCRIPT_V2_ENABLED,
@@ -2602,8 +2605,9 @@ export function OfficeScreen({
   const requestAgentHistoryRefresh = useCallback(
     async (params: {
       agentId: string;
-      reason: "chat-final-no-trace" | "run-start-no-chat";
+      reason: "chat-final-no-trace" | "run-start-no-chat" | "focus-open";
       sessionKey?: string;
+      limit?: number;
     }) => {
       if (status !== "connected") return;
       const requestedSessionKey = params.sessionKey?.trim() ?? "";
@@ -2719,6 +2723,7 @@ export function OfficeScreen({
       const commands = await runHistorySyncOperation({
         client: provider,
         agentId: params.agentId,
+        requestedLimit: params.limit,
         getAgent: (agentId) =>
           stateRef.current.agents.find((entry) => entry.agentId === agentId) ??
           null,
@@ -3205,6 +3210,57 @@ export function OfficeScreen({
       null)
     : null;
   const selectedLocalChatAgentId = focusedChatAgent?.agentId ?? null;
+
+  // Restore the persisted transcript when the office chat is opened, so a
+  // page reload or agent switch reattaches to the existing backend session
+  // instead of rendering an empty greeting over it. Attempts are bounded
+  // per session/epoch; a stale-dropped response retries once after 2.5s.
+  const focusedHistoryAttemptsRef = useRef(new Map<string, number>());
+  const attemptFocusedHistoryLoad = useCallback(
+    (agentId: string) => {
+      const agent =
+        stateRef.current.agents.find((entry) => entry.agentId === agentId) ??
+        null;
+      const intent = resolveRuntimeSyncFocusedHistoryLoadIntent({
+        status,
+        agent,
+        attemptedLoads: agent
+          ? (focusedHistoryAttemptsRef.current.get(
+              runtimeSyncHistoryLoadKey(agent),
+            ) ?? 0)
+          : 0,
+      });
+      if (intent.kind !== "load") return;
+      focusedHistoryAttemptsRef.current.set(
+        intent.loadKey,
+        (focusedHistoryAttemptsRef.current.get(intent.loadKey) ?? 0) + 1,
+      );
+      void requestAgentHistoryRefresh({ agentId, reason: "focus-open" });
+    },
+    [requestAgentHistoryRefresh, status],
+  );
+
+  const focusedChatAgentId = focusedChatAgent?.agentId ?? null;
+  const focusedChatSessionKey = focusedChatAgent?.sessionKey ?? null;
+  const focusedChatSessionEpoch = focusedChatAgent?.sessionEpoch ?? null;
+  const focusedChatSessionCreated = focusedChatAgent?.sessionCreated ?? false;
+  const focusedChatHistoryLoadedAt =
+    focusedChatAgent?.historyLoadedAt ?? null;
+  useEffect(() => {
+    if (!focusedChatAgentId) return;
+    attemptFocusedHistoryLoad(focusedChatAgentId);
+    const retryTimer = window.setTimeout(() => {
+      attemptFocusedHistoryLoad(focusedChatAgentId);
+    }, 2500);
+    return () => window.clearTimeout(retryTimer);
+  }, [
+    attemptFocusedHistoryLoad,
+    focusedChatAgentId,
+    focusedChatHistoryLoadedAt,
+    focusedChatSessionCreated,
+    focusedChatSessionEpoch,
+    focusedChatSessionKey,
+  ]);
   const agentEditorAgent = agentEditorAgentId
     ? (state.agents.find((agent) => agent.agentId === agentEditorAgentId) ?? null)
     : null;
@@ -6035,7 +6091,23 @@ export function OfficeScreen({
                   stopBusy={
                     chatController.stopBusyAgentId === focusedChatAgent.agentId
                   }
-                  onLoadMoreHistory={() => {}}
+                  onLoadMoreHistory={() => {
+                    const agent =
+                      stateRef.current.agents.find(
+                        (entry) =>
+                          entry.agentId === focusedChatAgent.agentId,
+                      ) ?? null;
+                    const nextLimit = resolveRuntimeSyncLoadMoreHistoryLimit({
+                      currentLimit: agent?.historyFetchLimit ?? null,
+                      defaultLimit: RUNTIME_SYNC_DEFAULT_HISTORY_LIMIT,
+                      maxLimit: RUNTIME_SYNC_MAX_HISTORY_LIMIT,
+                    });
+                    void requestAgentHistoryRefresh({
+                      agentId: focusedChatAgent.agentId,
+                      reason: "focus-open",
+                      limit: nextLimit,
+                    });
+                  }}
                   onOpenSettings={() =>
                     openAgentEditor(focusedChatAgent.agentId, "IDENTITY.md")
                   }

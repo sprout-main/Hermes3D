@@ -4,7 +4,9 @@ import {
   RUNTIME_SYNC_FOCUSED_HISTORY_INTERVAL_MS,
   RUNTIME_SYNC_RECONCILE_INTERVAL_MS,
   resolveRuntimeSyncBootstrapHistoryAgentIds,
+  resolveRuntimeSyncFocusedHistoryLoadIntent,
   resolveRuntimeSyncFocusedHistoryPollingIntent,
+  runtimeSyncHistoryLoadKey,
   resolveRuntimeSyncGapRecoveryIntent,
   resolveRuntimeSyncLoadMoreHistoryLimit,
   resolveRuntimeSyncReconcilePollingIntent,
@@ -144,5 +146,82 @@ describe("runtimeSyncControlWorkflow", () => {
       refreshSummarySnapshot: true,
       reconcileRunningAgents: true,
     });
+  });
+
+  it("plans a focused history load only for a connected, created, unloaded session", () => {
+    const agent = {
+      agentId: "agents-agent-architect",
+      sessionKey: "agent:agents-agent-architect:main",
+      sessionEpoch: 0,
+      sessionCreated: true,
+      historyLoadedAt: null,
+    };
+    expect(
+      resolveRuntimeSyncFocusedHistoryLoadIntent({
+        status: "connected",
+        agent,
+        attemptedLoads: 0,
+      }),
+    ).toEqual({
+      kind: "load",
+      loadKey: "agents-agent-architect:agent:agents-agent-architect:main:0",
+    });
+    expect(
+      resolveRuntimeSyncFocusedHistoryLoadIntent({
+        status: "connected",
+        agent: { ...agent, historyLoadedAt: 1234 },
+        attemptedLoads: 0,
+      }),
+    ).toEqual({ kind: "skip", reason: "already-loaded" });
+    expect(
+      resolveRuntimeSyncFocusedHistoryLoadIntent({
+        status: "disconnected",
+        agent,
+        attemptedLoads: 0,
+      }),
+    ).toEqual({ kind: "skip", reason: "not-connected" });
+    expect(
+      resolveRuntimeSyncFocusedHistoryLoadIntent({
+        status: "connected",
+        agent: { ...agent, sessionCreated: false },
+        attemptedLoads: 0,
+      }),
+    ).toEqual({ kind: "skip", reason: "session-not-created" });
+    expect(
+      resolveRuntimeSyncFocusedHistoryLoadIntent({
+        status: "connected",
+        agent: null,
+        attemptedLoads: 0,
+      }),
+    ).toEqual({ kind: "skip", reason: "missing-agent" });
+    expect(
+      resolveRuntimeSyncFocusedHistoryLoadIntent({
+        status: "connected",
+        agent,
+        attemptedLoads: 3,
+      }),
+    ).toEqual({ kind: "skip", reason: "attempts-exhausted" });
+  });
+
+  it("keys focused history loads by session so a new session reloads transcript", () => {
+    const agent = {
+      agentId: "agent-1",
+      sessionKey: "agent:agent-1:main",
+      sessionEpoch: 0,
+      sessionCreated: true,
+      historyLoadedAt: null,
+    };
+    expect(runtimeSyncHistoryLoadKey(agent)).toBe(
+      "agent-1:agent:agent-1:main:0",
+    );
+    expect(
+      runtimeSyncHistoryLoadKey({ ...agent, sessionEpoch: 1 }),
+    ).toBe("agent-1:agent:agent-1:main:1");
+    expect(
+      runtimeSyncHistoryLoadKey({
+        ...agent,
+        sessionKey: "agent:agent-1:other",
+      }),
+    ).toBe("agent-1:agent:agent-1:other:0");
   });
 });

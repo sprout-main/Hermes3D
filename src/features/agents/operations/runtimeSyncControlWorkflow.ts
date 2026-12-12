@@ -109,3 +109,57 @@ export const resolveRuntimeSyncGapRecoveryIntent = () => {
     reconcileRunningAgents: true,
   } as const;
 };
+
+type RuntimeSyncFocusedHistoryLoadAgent = Pick<
+  AgentState,
+  "agentId" | "sessionKey" | "sessionEpoch" | "sessionCreated" | "historyLoadedAt"
+>;
+
+export type RuntimeSyncFocusedHistoryLoadIntent =
+  | {
+      kind: "skip";
+      reason:
+        | "not-connected"
+        | "missing-agent"
+        | "session-not-created"
+        | "already-loaded"
+        | "attempts-exhausted";
+    }
+  | { kind: "load"; loadKey: string };
+
+export const RUNTIME_SYNC_FOCUSED_HISTORY_MAX_ATTEMPTS = 3;
+
+export const runtimeSyncHistoryLoadKey = (
+  agent: RuntimeSyncFocusedHistoryLoadAgent,
+): string =>
+  `${agent.agentId.trim()}:${agent.sessionKey.trim()}:${agent.sessionEpoch ?? 0}`;
+
+// The office chat panel must restore the persisted transcript when it is
+// opened (page reload, reconnect, agent switch, or explicit new session),
+// instead of rendering an empty greeting over a live backend session.
+// Callers track attempts per loadKey so a dropped/stale history response
+// retries a bounded number of times without looping.
+export const resolveRuntimeSyncFocusedHistoryLoadIntent = (params: {
+  status: RuntimeSyncStatus;
+  agent: RuntimeSyncFocusedHistoryLoadAgent | null;
+  attemptedLoads: number;
+  maxAttempts?: number;
+}): RuntimeSyncFocusedHistoryLoadIntent => {
+  if (params.status !== "connected") {
+    return { kind: "skip", reason: "not-connected" };
+  }
+  if (!params.agent || !params.agent.agentId.trim()) {
+    return { kind: "skip", reason: "missing-agent" };
+  }
+  if (!params.agent.sessionCreated) {
+    return { kind: "skip", reason: "session-not-created" };
+  }
+  if (params.agent.historyLoadedAt !== null) {
+    return { kind: "skip", reason: "already-loaded" };
+  }
+  const maxAttempts = params.maxAttempts ?? RUNTIME_SYNC_FOCUSED_HISTORY_MAX_ATTEMPTS;
+  if (params.attemptedLoads >= maxAttempts) {
+    return { kind: "skip", reason: "attempts-exhausted" };
+  }
+  return { kind: "load", loadKey: runtimeSyncHistoryLoadKey(params.agent) };
+};
