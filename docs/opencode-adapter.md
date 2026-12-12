@@ -130,12 +130,25 @@ spawns the member session server-side. There is no office-side create.
 ## v1 limitations
 
 - `agents.create`, `agents.update`, `agents.delete`, `agents.get`,
-  `agents.files.*`, `config.patch`/`config.set`, `exec.*`, `cron.*`,
-  `wake`, `tasks.list` return `unsupported_method` (never fake success).
-  Implemented and advertised in hello `features.methods`:
-  `agents.list`, `sessions.list`, `sessions.preview`, `sessions.patch`,
-  `sessions.reset`, `chat.send`, `chat.abort`, `chat.history`,
-  `agent.wait`, `status`, `config.get`, `skills.status`, `models.list`.
+  `agents.files.*`, `config.patch`/`config.set`, `exec.approvals.set`,
+  `exec.approval.resolve`, `cron.*`, `wake`, `tasks.list` return
+  `unsupported_method` (never fake success). Implemented and advertised in
+  hello `features.methods`: `agents.list`, `sessions.list`,
+  `sessions.preview`, `sessions.patch`, `sessions.reset`, `chat.send`,
+  `chat.abort`, `chat.history`, `agent.wait`, `status`, `config.get`,
+  `skills.status`, `models.list`, `exec.approvals.get`.
+- `skills.status` maps each OpenCode `/api/skill` item with
+  `name` = first non-empty of `name`/`title`/`id` (entries with none are
+  skipped) and derives `skillKey` from that name, matching the demo entry
+  shape (`name`, `status`, optional `version`/`description`). The Studio
+  catalog also normalizes partial entries defensively (missing
+  `skillKey`/`source`/`missing` never throws).
+- `exec.approvals.get` returns the demo-shaped empty payload
+  (`path: ""`, `exists: true`, `hash: "opencode-approvals"`,
+  `file: { version: 1, defaults: { security: "full", ask: "off", autoAllowSkills: true }, agents: {} }`):
+  OpenCode v1 has no approvals store or pending approvals here, so this is
+  an honest empty snapshot, not fake state. `exec.approvals.set` and
+  `exec.approval.resolve` remain `unsupported_method`.
 - Chat is **sync-then-emit and serialized per session**: `chat.send`
   snapshots the latest assistant message id before `/prompt`, queues via
   `/prompt`, blocks on the experimental `/wait` (180s caller timeout;

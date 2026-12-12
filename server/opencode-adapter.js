@@ -184,6 +184,7 @@ const IMPLEMENTED_METHODS = [
   "config.get",
   "skills.status",
   "models.list",
+  "exec.approvals.get",
 ];
 
 // OpenCode agent id -> office display (name + role/title). "plan" is
@@ -1387,17 +1388,45 @@ async function handleMethod(method, params, id, sendEvent) {
         const raw = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
         const skills = raw
           .filter((s) => s && typeof s === "object")
-          .map((s) => ({
-            name: typeof s.name === "string" ? s.name : typeof s.id === "string" ? s.id : "",
-            status: "installed",
-            ...(typeof s.version === "string" ? { version: s.version } : {}),
-          }))
-          .filter((s) => s.name);
+          .map((s) => {
+            // OpenCode /api/skill items have no guaranteed name field;
+            // fall back name -> title -> id (demo shape: name/status/
+            // version, plus skillKey derived from the resolved name so
+            // the UI marketplace never sees a missing skillKey).
+            const name =
+              [s.name, s.title, s.id]
+                .map((v) => (typeof v === "string" ? v.trim() : ""))
+                .find((v) => v.length > 0) ?? "";
+            if (!name) return null;
+            return {
+              name,
+              skillKey: name,
+              status: "installed",
+              ...(typeof s.description === "string" && s.description.trim()
+                ? { description: s.description }
+                : {}),
+              ...(typeof s.version === "string" ? { version: s.version } : {}),
+            };
+          })
+          .filter((s) => s !== null);
         return resOk(id, { skills });
       } catch (err) {
         return resErr(id, "internal_error", sanitizeUpstreamError(err));
       }
     }
+
+    case "exec.approvals.get":
+      // OpenCode v1 has no exec-approvals store and no pending approvals
+      // surface here: return the demo-shaped empty payload (same fields)
+      // so fleet hydration does not log a load failure on every connect.
+      // exec.approvals.set / exec.approval.resolve remain
+      // unsupported_method below (never fake success).
+      return resOk(id, {
+        path: "",
+        exists: true,
+        hash: "opencode-approvals",
+        file: { version: 1, defaults: { security: "full", ask: "off", autoAllowSkills: true }, agents: {} },
+      });
 
     default:
       return resErr(id, "unsupported_method", `OpenCode runtime does not support ${method}.`);

@@ -170,6 +170,8 @@ describe("opencode-gateway-adapter", () => {
     expect(hello.adapterName).toBe("opencode");
     expect(hello.features.methods).toContain("agents.list");
     expect(hello.features.methods).toContain("chat.send");
+    expect(hello.features.methods).toContain("exec.approvals.get");
+    expect(hello.features.methods).toContain("skills.status");
     expect(hello.features.methods).not.toContain("agents.create");
     expect(hello.features.methods).not.toContain("agents.update");
     expect(hello.features.methods).not.toContain("agents.delete");
@@ -1094,6 +1096,60 @@ describe("opencode-gateway-adapter", () => {
         { name: "review", status: "installed", version: "1.2.0" },
         { name: "no-name-id", status: "installed" },
       ],
+    });
+  });
+
+  it("skills.status falls back name -> title -> id, derives skillKey, skips nameless entries", async () => {
+    adapter._setFetchImplForTests(
+      makeFetchMock(
+        [
+          {
+            path: "/api/skill",
+            body: {
+              data: [
+                { title: "titled-skill", description: "Has a title" },
+                { id: "by-id-skill" },
+                { name: "  ", title: "  " },
+                { version: "9.9.9" },
+                { name: "  spaced  ", version: "2.0.0" },
+              ],
+            },
+          },
+        ],
+        calls
+      )
+    );
+    const response = await handleMethod("skills.status", {}, "sk-title", () => {});
+    expect(response).toMatchObject({ ok: true });
+    expect(response.payload).toEqual({
+      skills: [
+        { name: "titled-skill", skillKey: "titled-skill", status: "installed", description: "Has a title" },
+        { name: "by-id-skill", skillKey: "by-id-skill", status: "installed" },
+        { name: "spaced", skillKey: "spaced", status: "installed", version: "2.0.0" },
+      ],
+    });
+  });
+
+  it("exec.approvals.get returns demo-shaped empty payload; set/resolve stay unsupported", async () => {
+    const response = await handleMethod("exec.approvals.get", {}, "ea1", () => {});
+    expect(response).toMatchObject({ ok: true });
+    expect(response.payload).toEqual({
+      path: "",
+      exists: true,
+      hash: "opencode-approvals",
+      file: {
+        version: 1,
+        defaults: { security: "full", ask: "off", autoAllowSkills: true },
+        agents: {},
+      },
+    });
+    await expect(handleMethod("exec.approvals.set", {}, "ea2", () => {})).resolves.toMatchObject({
+      ok: false,
+      error: { code: "unsupported_method" },
+    });
+    await expect(handleMethod("exec.approval.resolve", {}, "ea3", () => {})).resolves.toMatchObject({
+      ok: false,
+      error: { code: "unsupported_method" },
     });
   });
 
