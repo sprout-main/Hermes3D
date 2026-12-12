@@ -26,6 +26,7 @@ import type {
   PendingExecApproval,
 } from "@/features/agents/approvals/types";
 import type { RuntimeAttachment } from "@/lib/runtime/types";
+import type { OfficeHierarchyState } from "@/lib/office/hierarchy";
 import {
   buildAgentChatRenderBlocks,
   buildFinalAgentChatItems,
@@ -149,6 +150,15 @@ type AgentChatPanelProps = {
   onAvatarShuffle: () => void;
   pendingExecApprovals?: PendingExecApproval[];
   onResolveExecApproval?: (id: string, decision: ExecApprovalDecision) => void;
+  // Hierarchy approval-gate semantics: hierarchyState===undefined with no
+  // hierarchyLoaded prop (legacy callers) = feature off, approvals enabled.
+  // hierarchyLoaded===false explicitly passed = fail-closed (allow actions
+  // disabled with loading note) until hierarchy loads. When loaded (or a
+  // state is passed without hierarchyLoaded), each card looks up its profile
+  // by approval.agentId ?? panel agentId; canApprove===false disables that
+  // card's allow actions only. Deny is exempt from hierarchy gating.
+  hierarchyState?: OfficeHierarchyState | null;
+  hierarchyLoaded?: boolean;
   onVoiceSend?: (payload: VoiceSendPayload) => Promise<void>;
 };
 
@@ -165,11 +175,28 @@ const formatApprovalExpiry = (timestampMs: number): string => {
 const ExecApprovalCard = memo(function ExecApprovalCard({
   approval,
   onResolve,
+  hierarchyState,
+  hierarchyLoaded,
+  panelAgentId,
 }: {
   approval: PendingExecApproval;
   onResolve?: (id: string, decision: ExecApprovalDecision) => void;
+  hierarchyState?: OfficeHierarchyState | null;
+  hierarchyLoaded?: boolean;
+  panelAgentId: string;
 }) {
-  const disabled = approval.resolving || !onResolve;
+  // Per-card gate: profile of the approval's own agent (panel agent only as
+  // fallback for unscoped approvals). Explicit hierarchyLoaded===false is
+  // fail-closed; absent hierarchyLoaded + absent/null state = feature off.
+  const hierarchyLoading = hierarchyLoaded === false;
+  const approvalProfile =
+    hierarchyState?.byAgentId?.[approval.agentId ?? panelAgentId] ?? null;
+  const approvalsDisabled =
+    hierarchyLoading || approvalProfile?.canApprove === false;
+  const allowDisabled = approval.resolving || !onResolve || approvalsDisabled;
+  // Deny is not approving: exempt from hierarchy gating (still respecting
+  // resolving / missing-handler state).
+  const denyDisabled = approval.resolving || !onResolve;
   return (
     <div
       className={`w-full ${ASSISTANT_MAX_WIDTH_EXPANDED_CLASS} ${ASSISTANT_GUTTER_CLASS} ui-badge-approval self-start rounded-md px-3 py-2 shadow-2xs`}
@@ -191,12 +218,22 @@ const ExecApprovalCard = memo(function ExecApprovalCard({
           {approval.error}
         </div>
       ) : null}
+      {approvalsDisabled ? (
+        <div
+          className="mt-2 text-[11px] text-muted-foreground"
+          data-testid="exec-approval-hierarchy-note"
+        >
+          {hierarchyLoading
+            ? "Hierarchy loading - approvals unavailable"
+            : "Approvals disabled by hierarchy role"}
+        </div>
+      ) : null}
       <div className="mt-2 flex flex-wrap gap-2">
         <button
           type="button"
           className="rounded-md border border-border/70 bg-surface-3 px-2.5 py-1 font-mono text-[12px] font-medium tracking-[0.02em] text-foreground transition hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60"
           onClick={() => onResolve?.(approval.id, "allow-once")}
-          disabled={disabled}
+          disabled={allowDisabled}
           aria-label={`Allow once for exec approval ${approval.id}`}
         >
           Allow once
@@ -205,7 +242,7 @@ const ExecApprovalCard = memo(function ExecApprovalCard({
           type="button"
           className="rounded-md border border-border/70 bg-surface-3 px-2.5 py-1 font-mono text-[12px] font-medium tracking-[0.02em] text-foreground transition hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60"
           onClick={() => onResolve?.(approval.id, "allow-always")}
-          disabled={disabled}
+          disabled={allowDisabled}
           aria-label={`Always allow for exec approval ${approval.id}`}
         >
           Always allow
@@ -214,7 +251,7 @@ const ExecApprovalCard = memo(function ExecApprovalCard({
           type="button"
           className="ui-btn-danger rounded-md px-2.5 py-1 font-mono text-[12px] font-medium tracking-[0.02em] transition disabled:cursor-not-allowed disabled:opacity-60"
           onClick={() => onResolve?.(approval.id, "deny")}
-          disabled={disabled}
+          disabled={denyDisabled}
           aria-label={`Deny exec approval ${approval.id}`}
         >
           Deny
@@ -637,6 +674,8 @@ const AgentChatTranscript = memo(function AgentChatTranscript({
   scrollToBottomNextOutputRef,
   pendingExecApprovals,
   onResolveExecApproval,
+  hierarchyState,
+  hierarchyLoaded,
   emptyStateTitle,
 }: {
   agentId: string;
@@ -660,6 +699,8 @@ const AgentChatTranscript = memo(function AgentChatTranscript({
   scrollToBottomNextOutputRef: MutableRefObject<boolean>;
   pendingExecApprovals: PendingExecApproval[];
   onResolveExecApproval?: (id: string, decision: ExecApprovalDecision) => void;
+  hierarchyState?: OfficeHierarchyState | null;
+  hierarchyLoaded?: boolean;
   emptyStateTitle: string;
 }) {
   const chatRef = useRef<HTMLDivElement | null>(null);
@@ -841,6 +882,9 @@ const AgentChatTranscript = memo(function AgentChatTranscript({
                   key={approval.id}
                   approval={approval}
                   onResolve={onResolveExecApproval}
+                  hierarchyState={hierarchyState}
+                  hierarchyLoaded={hierarchyLoaded}
+                  panelAgentId={agentId}
                 />
               ))}
               <div ref={chatBottomRef} />
@@ -1293,6 +1337,8 @@ export const AgentChatPanel = ({
   onAvatarShuffle,
   pendingExecApprovals = [],
   onResolveExecApproval,
+  hierarchyState,
+  hierarchyLoaded,
   onVoiceSend,
 }: AgentChatPanelProps) => {
   const [draftValue, setDraftValue] = useState(agent.draft);
@@ -1787,6 +1833,8 @@ export const AgentChatPanel = ({
           scrollToBottomNextOutputRef={scrollToBottomNextOutputRef}
           pendingExecApprovals={pendingExecApprovals}
           onResolveExecApproval={onResolveExecApproval}
+          hierarchyState={hierarchyState}
+          hierarchyLoaded={hierarchyLoaded}
           emptyStateTitle={emptyStateTitle}
         />
 

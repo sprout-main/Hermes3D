@@ -61,14 +61,16 @@ const importsGetPublishedOfficeMapFromStore = (source: string): boolean => {
   return false;
 };
 
-// Characterization / tripwire test for the office-builder disconnect.
-// The published builder map API exists server-side and is consumed by the
-// builder page and the office API route, but the live /office screen
-// (OfficeScreen) does not consume it today. When the builder map is wired
-// into /office, this test MUST be updated to assert consumption instead --
-// a failure here is the intended signal, not a regression.
+// Builder wiring test (tripwire retired, Sprint 3 -- see
+// docs/adr-builder-wiring.md). The published builder map was previously
+// disconnected from the live /office screen; OfficeScreen now consumes it
+// client-side via GET /api/office (publishedMap field, workspace "default",
+// the same shape the builder page resolves server-side) through the
+// extractPublishedDeskAssignments/resolveBuilderDeskAssignments helpers,
+// with settings desk assignments as fallback. OfficeScreen still must not
+// import the server office store directly -- consumption is via the API.
 // See docs/office-builder-decision.md.
-describe("office builder disconnect (characterization)", () => {
+describe("office builder wiring (published map consumed by /office)", () => {
   it("publishes a builder map via getPublishedOfficeMap in the office store", () => {
     const store = readSource("src/lib/office/store.ts");
     expect(store).toMatch(/export\s+const\s+getPublishedOfficeMap\b/);
@@ -83,7 +85,70 @@ describe("office builder disconnect (characterization)", () => {
     expect(builderPage).toMatch(/\bgetPublishedOfficeMap\s*\(/);
   });
 
-  it("OfficeScreen (/office) does not import the office store in any form", () => {
+  it("OfficeScreen (/office) consumes publishedMap via the API + mapping helpers", () => {
+    const officeScreen = readSource(
+      "src/features/office/screens/OfficeScreen.tsx",
+    );
+    // Same workspace/publishedMap shape the builder page resolves
+    // server-side, fetched client-side (no direct store import, below).
+    expect(officeScreen).toContain("/api/office?workspaceId=default");
+    expect(officeScreen).toContain("publishedMap");
+    expect(getImportSpecifiers(officeScreen)).toContain(
+      "@/lib/office/builderDeskMapping",
+    );
+    expect(officeScreen).toMatch(/\bextractPublishedDeskAssignments\s*\(/);
+    expect(officeScreen).toMatch(/\bresolveBuilderDeskAssignments\s*\(/);
+    // CR3-05: available desks prefer the renderer true desk universe
+    // (materializeDefaults desk_cubicle uids, the same defaults
+    // RetroOffice3D materializes) unioned with settings deskAssignment
+    // keys, EXCLUDING desks held in settings by agents NOT in the
+    // builder mapping -- so resolution never takes an unmapped holder's
+    // desk and the merge never drops one. Mapped agents' own settings
+    // desks stay free (they are in the mapping).
+    expect(officeScreen).toContain("materializeDefaults");
+    expect(officeScreen).toContain("DEFAULT_OFFICE_DESK_UIDS");
+    expect(officeScreen).toContain("Object.keys(deskAssignmentByDeskUid)");
+    expect(officeScreen).toContain("mappedPublishedAgentIds");
+    expect(officeScreen).toContain(
+      "mappedPublishedAgentIds.has(holderAgentId)",
+    );
+    expect(officeScreen).toContain("availableDeskIds");
+    expect(officeScreen).toContain("effectiveDeskAssignmentByDeskUid");
+    expect(officeScreen).toContain(
+      "deskAssignmentByDeskUid={effectiveDeskAssignmentByDeskUid}",
+    );
+    // Builder-wins merge: mapped agents' old settings entries are removed,
+    // unmapped agents keep settings, and no mapping falls back to settings.
+    expect(officeScreen).toContain("mappedAgentIds.has(agentId)");
+    expect(officeScreen).toContain("return deskAssignmentByDeskUid");
+  });
+
+  it("published-map fetch runs on mount, window focus, and retries after failure (CR3-10)", () => {
+    const officeScreen = readSource(
+      "src/features/office/screens/OfficeScreen.tsx",
+    );
+    // Extracted fetch fn + failure flag (fallback stays settings).
+    expect(officeScreen).toContain("fetchPublishedDeskAssignments");
+    expect(officeScreen).toContain("publishedDeskFetchFailed");
+    expect(officeScreen).toContain("setPublishedDeskFetchFailed(true)");
+    expect(officeScreen).toContain("setPublishedDeskFetchFailed(false)");
+    // Mount call.
+    expect(officeScreen).toContain("void fetchPublishedDeskAssignments();");
+    // Focus refetch with listener cleanup.
+    expect(officeScreen).toContain(
+      'window.addEventListener("focus", handlePublishedDeskFocus)',
+    );
+    expect(officeScreen).toContain(
+      'window.removeEventListener("focus", handlePublishedDeskFocus)',
+    );
+    // Retry keyed on the failure flag.
+    expect(officeScreen).toContain("publishedDeskFetchFailed");
+    expect(officeScreen).toContain(
+      "[fetchPublishedDeskAssignments, publishedDeskFetchFailed]",
+    );
+  });
+
+  it("OfficeScreen (/office) still does not import the office store in any form", () => {
     const officeScreen = readSource(
       "src/features/office/screens/OfficeScreen.tsx",
     );

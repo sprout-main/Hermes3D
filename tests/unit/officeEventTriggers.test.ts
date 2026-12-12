@@ -180,6 +180,9 @@ describe("office event triggers", () => {
     expect(afterStandup.pendingStandupRequest?.message).toBe(
       "Start the standup meeting.",
     );
+    // CR3-04: the sender agentId rides the request (resolved from the
+    // event sessionKey) so the OfficeScreen gate checks the sender.
+    expect(afterStandup.pendingStandupRequest?.agentId).toBe("main");
   });
 
   it("does not replay standup commands from old transcript history", () => {
@@ -209,6 +212,116 @@ describe("office event triggers", () => {
     });
 
     expect(state.pendingStandupRequest).toBeNull();
+  });
+
+  it("sets pendingStandupRequest for a non-main initiating agent", () => {
+    // Task 3 decision: the reducer's former agentId === "main" gate was
+    // removed. The event payload resolves the sending agent generically
+    // from sessionKey, sibling directives (desk/github/qa/gym) are all
+    // agent-generic, and the pending-effect funnel in OfficeScreen
+    // consumes key/message generically (dedupe via lastStandupTriggerKeyRef
+    // on this key, expiry in reconcile). See
+    // docs/office-builder-decision.md "pendingStandupRequest gate".
+    const agents = [
+      makeAgent({
+        agentId: "worker",
+        name: "Worker",
+        sessionKey: "agent:worker:slack",
+      }),
+    ];
+    const after = reduceOfficeAnimationTriggerEvent({
+      state: createOfficeAnimationTriggerState(),
+      agents,
+      nowMs: 6_000,
+      event: {
+        type: "event",
+        event: "chat",
+        payload: {
+          runId: "run-worker-standup",
+          sessionKey: "agent:worker:slack",
+          state: "final",
+          message: { role: "user", text: "Start the standup meeting." },
+        },
+      },
+    });
+
+    expect(after.pendingStandupRequest?.message).toBe(
+      "Start the standup meeting.",
+    );
+    expect(after.pendingStandupRequest?.key).toBe(
+      "start the standup meeting.:6000",
+    );
+    expect(after.pendingStandupRequest?.requestedAt).toBe(6_000);
+    // CR3-04: a non-main sender's agentId is carried on the request, so
+    // OfficeScreen can gate the actual sender (canCallMeetings=false)
+    // even when main is focused.
+    expect(after.pendingStandupRequest?.agentId).toBe("worker");
+  });
+
+  it("keeps a QA hold cleared after reconcile when cleared via clear + leave (2D toggle)", () => {
+    // The 2D qa_terminal toggle (OfficeScreen onQaLabInteract) composes
+    // clearOfficeAnimationTriggerHold with the synthetic
+    // "leave the qa lab" reducer event. The clear step is load-bearing:
+    // a release reducer event alone deletes the hold, but reconcile
+    // re-derives it from the transcript's latest QA directive because
+    // the synthetic leave message never enters the transcript.
+    const agent = makeAgent({
+      agentId: "worker",
+      name: "Worker",
+      sessionKey: "agent:worker:main",
+      lastUserMessage: "go to the qa lab",
+    });
+    const chatEvent = (runId: string, text: string): EventFrame => ({
+      type: "event",
+      event: "chat",
+      payload: {
+        runId,
+        sessionKey: "agent:worker:main",
+        state: "final",
+        message: { role: "user", text },
+      },
+    });
+    const leaveEvent = chatEvent("run-leave", "leave the qa lab");
+
+    const held = reconcileOfficeAnimationTriggerState({
+      state: createOfficeAnimationTriggerState(),
+      agents: [agent],
+      nowMs: 1_000,
+    });
+    expect(held.qaHoldByAgentId.worker).toBe(true);
+
+    const releasedOnly = reduceOfficeAnimationTriggerEvent({
+      state: held,
+      agents: [agent],
+      nowMs: 2_000,
+      event: leaveEvent,
+    });
+    expect(releasedOnly.qaHoldByAgentId.worker).toBeUndefined();
+    const resurrected = reconcileOfficeAnimationTriggerState({
+      state: releasedOnly,
+      agents: [agent],
+      nowMs: 3_000,
+    });
+    expect(resurrected.qaHoldByAgentId.worker).toBe(true);
+
+    const cleared = clearOfficeAnimationTriggerHold({
+      state: held,
+      hold: "qa",
+      agentId: "worker",
+    });
+    const toggled = reduceOfficeAnimationTriggerEvent({
+      state: cleared,
+      agents: [agent],
+      nowMs: 2_000,
+      event: leaveEvent,
+    });
+    expect(toggled.qaHoldByAgentId.worker).toBeUndefined();
+    const settled = reconcileOfficeAnimationTriggerState({
+      state: toggled,
+      agents: [agent],
+      nowMs: 3_000,
+    });
+    expect(settled.qaHoldByAgentId.worker).toBeUndefined();
   });
 
   it("treats final transport chat messages without an explicit user role as commands", () => {

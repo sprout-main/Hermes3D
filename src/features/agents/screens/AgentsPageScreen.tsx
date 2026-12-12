@@ -44,6 +44,8 @@ import {
 } from "@/lib/gateway/agentConfig";
 import { buildAvatarDataUrl } from "@/lib/avatars/multiavatar";
 import { createStudioSettingsCoordinator } from "@/lib/studio/coordinator";
+import { resolveOfficeHierarchy } from "@/lib/studio/settings";
+import type { OfficeHierarchyState } from "@/lib/office/hierarchy";
 import {
   type AgentAvatarProfile,
   createDefaultAgentAvatarProfile,
@@ -160,6 +162,26 @@ const AgentsPageScreen = () => {
   );
   const settingsRouteActive = settingsRouteAgentId !== null;
   const [settingsCoordinator] = useState(() => createStudioSettingsCoordinator());
+  const [hierarchyState, setHierarchyState] = useState<OfficeHierarchyState | null>(null);
+  const [hierarchyLoaded, setHierarchyLoaded] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const settings = await settingsCoordinator.loadSettings({ maxAgeMs: 30_000 });
+        if (cancelled || !settings) return;
+        setHierarchyState(resolveOfficeHierarchy(settings));
+        setHierarchyLoaded(true);
+      } catch (error) {
+        if (!cancelled) {
+          console.error("Failed to load office hierarchy.", error);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [settingsCoordinator]);
   const {
     client,
     provider,
@@ -270,6 +292,30 @@ const AgentsPageScreen = () => {
     [avatarCreatorAgentId, state.agents]
   );
   const focusedAgentId = focusedAgent?.agentId ?? null;
+  // Spawn gate: this screen has no explicit initiator concept, so the
+  // main-like agent is the initiator proxy: the first present of id 'main',
+  // then 'demo-orchestrator', then 'hermes', falling back to the focused
+  // agent, then the selected agent, when no main-like agent exists. Only
+  // an explicit profile with canDelegate === false blocks; no profile (or
+  // hierarchy not loaded yet) stays allowed for backward compatibility.
+  const hierarchyInitiatorAgentId =
+    agents.find((entry) => entry.agentId === "main")?.agentId ??
+    agents.find((entry) => entry.agentId === "demo-orchestrator")?.agentId ??
+    agents.find((entry) => entry.agentId === "hermes")?.agentId ??
+    focusedAgent?.agentId ??
+    selectedAgent?.agentId ??
+    null;
+  const hierarchyInitiatorProfile =
+    hierarchyInitiatorAgentId && hierarchyState
+      ? hierarchyState.byAgentId[hierarchyInitiatorAgentId] ?? null
+      : null;
+  const spawnDisabledByHierarchy = hierarchyInitiatorProfile?.canDelegate === false;
+  useEffect(() => {
+    if (spawnDisabledByHierarchy && createAgentModalOpen) {
+      setCreateAgentModalOpen(false);
+      setCreateAgentModalError(null);
+    }
+  }, [createAgentModalOpen, spawnDisabledByHierarchy]);
   const focusedAgentRunning = focusedAgent?.status === "running";
   const focusedAgentStopDisabledReason = useMemo(() => {
     if (!focusedAgent) return null;
@@ -861,9 +907,10 @@ const AgentsPageScreen = () => {
     if (createAgentBusy) return;
     if (createAgentBlock) return;
     if (restartingMutationBlock) return;
+    if (spawnDisabledByHierarchy) return;
     setCreateAgentModalError(null);
     setCreateAgentModalOpen(true);
-  }, [createAgentBlock, createAgentBusy, restartingMutationBlock]);
+  }, [createAgentBlock, createAgentBusy, restartingMutationBlock, spawnDisabledByHierarchy]);
 
   const persistAvatarProfile = useCallback(
     (agentId: string, profile: AgentAvatarProfile) => {
@@ -886,6 +933,10 @@ const AgentsPageScreen = () => {
 
   const handleCreateAgentSubmit = useCallback(
     async (payload: AgentCreateModalSubmitPayload) => {
+      if (spawnDisabledByHierarchy) {
+        setCreateAgentModalError("Spawning disabled by hierarchy role");
+        return;
+      }
       await runCreateAgentMutationLifecycle(
         {
           payload,
@@ -991,6 +1042,7 @@ const AgentsPageScreen = () => {
       persistAvatarProfile,
       refreshGatewayConfigSnapshot,
       setError,
+      spawnDisabledByHierarchy,
       status,
     ]
   );
@@ -1090,6 +1142,25 @@ const AgentsPageScreen = () => {
 
   const handleResolveExecApproval = useCallback(
     async (approvalId: string, decision: ExecApprovalDecision) => {
+      // Parent-side hierarchy gate (deny exempt): block allow decisions when
+      // hierarchy is loaded and the approval agent's profile cannot approve.
+      if (decision !== "deny" && hierarchyLoaded && hierarchyState) {
+        const pendingApprovals = [
+          ...unscopedPendingExecApprovalsRef.current,
+          ...Object.values(pendingExecApprovalsByAgentIdRef.current).flat(),
+        ];
+        const matchedApproval =
+          pendingApprovals.find((entry) => entry.id === approvalId) ?? null;
+        const approvalAgentId = matchedApproval?.agentId ?? focusedAgentId;
+        const approvalProfile =
+          approvalAgentId
+            ? hierarchyState.byAgentId[approvalAgentId] ?? null
+            : null;
+        if (approvalProfile?.canApprove === false) {
+          setError("Approvals disabled by hierarchy role");
+          return;
+        }
+      }
       await runResolveExecApprovalOperation({
         client,
         approvalId,
@@ -1121,7 +1192,7 @@ const AgentsPageScreen = () => {
         clearRunTracking: (runId) => runtimeEventHandlerRef.current?.clearRunTracking(runId),
       });
     },
-    [client, dispatch, loadAgentHistory]
+    [client, dispatch, focusedAgentId, hierarchyLoaded, hierarchyState, loadAgentHistory, setError]
   );
 
   const pauseRunForExecApproval = useCallback(
@@ -1669,6 +1740,14 @@ const AgentsPageScreen = () => {
               <div
                 className={`${mobilePane === "fleet" ? "block" : "hidden"} min-h-0 xl:block xl:min-h-0`}
               >
+                {spawnDisabledByHierarchy ? (
+                  <p
+                    className="px-3 pt-2 text-[11px] text-muted-foreground"
+                    data-testid="agents-spawn-hierarchy-note"
+                  >
+                    Spawning disabled by hierarchy role
+                  </p>
+                ) : null}
                 <FleetSidebar
                   agents={filteredAgents}
                   selectedAgentId={focusedAgent?.agentId ?? state.selectedAgentId}
@@ -1677,7 +1756,7 @@ const AgentsPageScreen = () => {
                   onCreateAgent={() => {
                     handleOpenCreateAgentModal();
                   }}
-                  createDisabled={status !== "connected" || createAgentBusy || state.loading}
+                  createDisabled={status !== "connected" || createAgentBusy || state.loading || spawnDisabledByHierarchy}
                   createBusy={createAgentBusy}
                   onSelectAgent={handleFleetSelectAgent}
                 />
@@ -1728,6 +1807,8 @@ const AgentsPageScreen = () => {
                         }
                         onStopRun={() => handleStopRun(focusedAgent.agentId, focusedAgent.sessionKey)}
                         onAvatarShuffle={() => setAvatarCreatorAgentId(focusedAgent.agentId)}
+                        hierarchyState={hierarchyLoaded ? hierarchyState : null}
+                        hierarchyLoaded={hierarchyLoaded}
                         pendingExecApprovals={focusedPendingExecApprovals}
                         onResolveExecApproval={(id, decision) => {
                           void handleResolveExecApproval(id, decision);

@@ -84,6 +84,10 @@ export type OfficeStandupTriggerRequest = {
   key: string;
   message: string;
   requestedAt: number;
+  // CR3-04: sender agent resolved from the event payload sessionKey (the
+  // generalized sender-resolution path), carried so the standup gate
+  // checks the actual sender, not whichever agent is focused.
+  agentId?: string;
 };
 
 export type OfficeAnimationTriggerState = {
@@ -806,7 +810,7 @@ const applyUserMessageTriggers = (params: {
       },
     };
   }
-  if (params.agentId === "main" && intentSnapshot.standup === "standup") {
+  if (intentSnapshot.standup === "standup") {
     const requestKey = `${normalizeCommandText(params.message)}:${params.nowMs}`;
     next = {
       ...next,
@@ -814,6 +818,7 @@ const applyUserMessageTriggers = (params: {
         key: requestKey,
         message: params.message.trim(),
         requestedAt: params.nowMs,
+        agentId: params.agentId,
       },
     };
   }

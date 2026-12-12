@@ -28,6 +28,7 @@ import {
   parseAgentIdFromSessionKey,
 } from "@/lib/gateway/GatewayClient";
 import { useRuntimeConnection } from "@/lib/runtime/useRuntimeConnection";
+import { fetchJson } from "@/lib/http";
 import {
   createStudioSettingsCoordinator,
   type StudioSettingsLoadOptions,
@@ -174,6 +175,7 @@ import { useRemoteOfficePresence } from "@/features/office/hooks/useRemoteOffice
 import { useRemoteOfficeLayout } from "@/features/office/hooks/useRemoteOfficeLayout";
 import { useOfficeSkillsMarketplace } from "@/features/office/hooks/useOfficeSkillsMarketplace";
 import { useOfficeStandupController } from "@/features/office/hooks/useOfficeStandupController";
+import { StandupImmersiveScreen } from "@/features/office/screens/StandupImmersiveScreen";
 import { useRunLog } from "@/features/office/hooks/useRunLog";
 import { useTaskBoardController } from "@/features/office/tasks/useTaskBoardController";
 import {
@@ -199,6 +201,11 @@ import {
   type OfficeTextMessageRequest,
 } from "@/lib/office/eventTriggers";
 import { toOfficeSpeechFeedEvent } from "@/lib/office/officeSpeech";
+import {
+  extractPublishedDeskAssignments,
+  resolveBuilderDeskAssignments,
+} from "@/lib/office/builderDeskMapping";
+import { materializeDefaults } from "@/features/retro-office/core/furnitureDefaults";
 import { buildOfficeSkillTriggerHoldMaps } from "@/lib/office/places";
 import type { MockPhoneCallScenario } from "@/lib/office/call/types";
 import type { MockTextMessageScenario } from "@/lib/office/text/types";
@@ -403,6 +410,14 @@ const resolveOfficeMutationGuardMessage = (guardReason?: string) => {
  * calls. No profile (legacy/default member state) means allowed, for
  * backward compatibility; the gate also stays open until hierarchy loaded.
  */
+// CR3-05: true desk universe from the same defaults the 3D renderer
+// materializes (RetroOffice3D buildInitialFurnitureLayout falls back to
+// materializeDefaults(layoutPreset); OfficeScreen hardcodes preset
+// "office"). Module-level so it is computed once, not per render.
+const DEFAULT_OFFICE_DESK_UIDS: string[] = materializeDefaults("office")
+  .filter((item) => item.type === "desk_cubicle")
+  .map((item) => item._uid);
+
 const canInitiateStandup = (params: {
   hierarchy: OfficeHierarchyState;
   loaded: boolean;
@@ -1553,6 +1568,98 @@ export function OfficeScreen({
       cancelled = true;
     };
   }, [gatewayUrl, loadStudioSettings]);
+
+  // Builder desk wiring (docs/adr-builder-wiring.md): fetch the published
+  // builder map (workspace "default" + publishedMap field, the same shape
+  // GET /api/office returns for the builder page) and let builder
+  // assignments win over settings for mapped agents at consumption time
+  // only. The settings state above is never mutated by this, so user desk
+  // edits keep writing through the existing settings path; a failed or
+  // missing published map leaves settings assignments standing.
+  const [publishedDeskAssignments, setPublishedDeskAssignments] = useState<
+    ReturnType<typeof extractPublishedDeskAssignments>
+  >(null);
+  // CR3-10: track fetch failure so a failed published-map load retries
+  // (in addition to refetching on window focus) instead of staying
+  // silently absent until remount. Settings assignments remain the
+  // fallback while the published map is missing/failed.
+  const [publishedDeskFetchFailed, setPublishedDeskFetchFailed] =
+    useState(false);
+  const fetchPublishedDeskAssignments = useCallback(async () => {
+    try {
+      const payload = await fetchJson<{ publishedMap?: unknown }>(
+        "/api/office?workspaceId=default",
+        { cache: "no-store" },
+      );
+      setPublishedDeskAssignments(extractPublishedDeskAssignments(payload));
+      setPublishedDeskFetchFailed(false);
+    } catch {
+      // Tolerate failure: no published map -> settings assignments stand.
+      setPublishedDeskFetchFailed(true);
+    }
+  }, []);
+  useEffect(() => {
+    void fetchPublishedDeskAssignments();
+  }, [fetchPublishedDeskAssignments]);
+  useEffect(() => {
+    const handlePublishedDeskFocus = () => {
+      void fetchPublishedDeskAssignments();
+    };
+    window.addEventListener("focus", handlePublishedDeskFocus);
+    return () => {
+      window.removeEventListener("focus", handlePublishedDeskFocus);
+    };
+  }, [fetchPublishedDeskAssignments]);
+  useEffect(() => {
+    // Retry once when a fetch has failed; a repeated failure sets the
+    // same flag value, so this does not loop.
+    if (publishedDeskFetchFailed) {
+      void fetchPublishedDeskAssignments();
+    }
+  }, [fetchPublishedDeskAssignments, publishedDeskFetchFailed]);
+  const effectiveDeskAssignmentByDeskUid = useMemo(() => {
+    // CR3-05: the available-desk universe prefers the renderer's true
+    // desk list (DEFAULT_OFFICE_DESK_UIDS from materializeDefaults, the
+    // same defaults RetroOffice3D materializes) unioned with settings
+    // deskAssignment keys, so desks added in a persisted custom layout
+    // still enter the universe via settings. Desks currently assigned in
+    // settings to agents NOT in the builder (published) mapping are
+    // EXCLUDED -- mapped agents' own settings desks are free to reuse --
+    // so builder resolution can never take a desk from an unmapped
+    // holder and the merge below never drops one. Limitation: custom
+    // layout desks with no settings holder are invisible here (no
+    // exported live-layout desk list exists in OfficeScreen; the
+    // renderer owns the persisted layout), and deleted default desks
+    // stay assignable but simply render nowhere.
+    const mappedPublishedAgentIds = new Set(
+      Object.keys(publishedDeskAssignments ?? {}),
+    );
+    const availableDeskIds = Array.from(
+      new Set([
+        ...DEFAULT_OFFICE_DESK_UIDS,
+        ...Object.keys(deskAssignmentByDeskUid),
+      ]),
+    ).filter((deskUid) => {
+      const holderAgentId = deskAssignmentByDeskUid[deskUid];
+      return !holderAgentId || mappedPublishedAgentIds.has(holderAgentId);
+    });
+    const builderResolved = resolveBuilderDeskAssignments(
+      publishedDeskAssignments,
+      availableDeskIds,
+    );
+    const mappedAgentIds = new Set(Object.keys(builderResolved));
+    if (mappedAgentIds.size === 0) return deskAssignmentByDeskUid;
+    const next: Record<string, string> = {};
+    for (const [deskUid, agentId] of Object.entries(deskAssignmentByDeskUid)) {
+      if (!mappedAgentIds.has(agentId)) {
+        next[deskUid] = agentId;
+      }
+    }
+    for (const [agentId, deskUid] of Object.entries(builderResolved)) {
+      next[deskUid] = agentId;
+    }
+    return next;
+  }, [deskAssignmentByDeskUid, publishedDeskAssignments]);
 
   useEffect(() => {
     let cancelled = false;
@@ -3783,7 +3890,7 @@ export function OfficeScreen({
     [selectedChatAgentId, state.agents, state.selectedAgentId],
   );
   const triggerStandupMeeting = useCallback(
-    async (message: string) => {
+    async (message: string, senderAgentId?: string | null) => {
       const trimmed = message.trim();
       if (!trimmed) return false;
       if (
@@ -3792,17 +3899,33 @@ export function OfficeScreen({
       ) {
         return false;
       }
-      const initiator = resolveStandupInitiatorAgent();
+      // CR3-04: gate on the actual sender when the request carries one
+      // (pendingStandupRequest.agentId, resolved in the reducer from the
+      // event sessionKey); only fall back to the focused-agent
+      // resolution for sender-less requests (e.g. direct UI clicks). A
+      // non-main sender with canCallMeetings=false is blocked even when
+      // main is focused.
+      const sender = senderAgentId
+        ? (state.agents.find((agent) => agent.agentId === senderAgentId) ??
+          null)
+        : null;
+      const initiator = sender ?? resolveStandupInitiatorAgent();
+      // Gate on the carried sender id itself when present (even if that
+      // agent has since left state.agents); the focused fallback object
+      // is only for sender-less requests.
+      const gateAgentId = senderAgentId ?? initiator?.agentId;
       if (
         !canInitiateStandup({
           hierarchy: officeHierarchy,
           loaded: officeHierarchyLoaded,
-          agentId: initiator?.agentId,
+          agentId: gateAgentId,
         })
       ) {
+        const gateAgent =
+          initiator?.agentId === gateAgentId ? initiator : null;
         setError(
-          initiator
-            ? initiator.name + " cannot call meetings."
+          gateAgent
+            ? gateAgent.name + " cannot call meetings."
             : "This agent cannot call meetings.",
         );
         return false;
@@ -3816,6 +3939,7 @@ export function OfficeScreen({
       resolveStandupInitiatorAgent,
       setError,
       standupController,
+      state.agents,
     ],
   );
 
@@ -3999,10 +4123,56 @@ export function OfficeScreen({
       return;
     }
     lastStandupTriggerKeyRef.current = pendingStandupRequest.key;
-    void triggerStandupMeeting(pendingStandupRequest.message).catch((error) => {
+    void triggerStandupMeeting(
+      pendingStandupRequest.message,
+      pendingStandupRequest.agentId,
+    ).catch((error) => {
       console.error("Failed to trigger standup meeting.", error);
     });
   }, [pendingStandupRequest, standupController.meeting, triggerStandupMeeting]);
+
+  // 2D standup board parity: the 3D office renders StandupImmersiveScreen
+  // from its own open state in RetroOffice3D (manual button, plus auto-open
+  // at in_progress once everyone arrived when openBoardByDefault is set).
+  // Mirror that open state here for the 2D renderer; the board render below
+  // is a React overlay sibling of the canvas section.
+  const [standupBoardOpen, setStandupBoardOpen] = useState(false);
+  const autoOpenedStandupIdRef = useRef<string | null>(null);
+  // CR3-07: leaving 2D unmounts the board overlay render, so reset its
+  // open state instead of resurrecting a stale open board on return.
+  useEffect(() => {
+    if (officeRenderMode !== "2d") {
+      setStandupBoardOpen(false);
+    }
+  }, [officeRenderMode]);
+  useEffect(() => {
+    const meeting = standupController.meeting;
+    if (!meeting) {
+      autoOpenedStandupIdRef.current = null;
+      setStandupBoardOpen(false);
+      return;
+    }
+    if (officeRenderMode !== "2d") return;
+    const everyoneArrived =
+      meeting.participantOrder.length > 0 &&
+      meeting.participantOrder.every((agentId) =>
+        meeting.arrivedAgentIds.includes(agentId),
+      );
+    if (
+      !standupController.openBoardByDefault ||
+      meeting.phase !== "in_progress" ||
+      !everyoneArrived ||
+      autoOpenedStandupIdRef.current === meeting.id
+    ) {
+      return;
+    }
+    autoOpenedStandupIdRef.current = meeting.id;
+    setStandupBoardOpen(true);
+  }, [
+    officeRenderMode,
+    standupController.meeting,
+    standupController.openBoardByDefault,
+  ]);
 
   const transcribeVoicePayload = useCallback(
     async (payload: VoiceSendPayload) => {
@@ -4753,6 +4923,9 @@ export function OfficeScreen({
                   key: "standup meeting:" + nowMs,
                   message: "standup meeting",
                   requestedAt: nowMs,
+                  // CR3-04: carry the resolved initiator as sender so the
+                  // pending-effect gate checks the initiator, not focus.
+                  ...(initiator ? { agentId: initiator.agentId } : {}),
                 },
               };
             });
@@ -4762,25 +4935,77 @@ export function OfficeScreen({
           onStandupArrivalsChange={(arrivedAgentIds) => {
             void standupController.reportArrivals(arrivedAgentIds);
           }}
+          onStandupBoardOpen={() => setStandupBoardOpen(true)}
           onQaLabInteract={() => {
             // Same local synthetic-event pattern as the meeting handler above:
             // "go to the qa lab" matches the qaIntentPatterns in
             // deskDirectives, so eventTriggers sets qaHoldByAgentId for the
             // focused agent and the existing effects open QA testing for them
             // (the 2D sim walks them to the qa_lab station). No new screen.
+            // CR3-06: target is the active QA session agent
+            // (qaTestingAgentId, resolved against current agents) when
+            // set, else the Sprint-3 focused resolution shared with the
+            // standup initiator. Toggling a different agent than the
+            // one actually in QA would clear/set the wrong hold.
             const qaAgent =
-              (selectedChatAgentId
+              (qaTestingAgentId
                 ? state.agents.find(
-                    (agent) => agent.agentId === selectedChatAgentId,
+                    (agent) => agent.agentId === qaTestingAgentId,
                   )
-                : undefined) ??
-              state.agents.find(
-                (agent) => agent.agentId === state.selectedAgentId,
-              ) ??
-              state.agents.find((agent) => agent.agentId === "main") ??
-              state.agents[0] ??
-              null;
+                : undefined) ?? resolveStandupInitiatorAgent();
             if (!qaAgent) return;
+            // CR3-06: decide toggle-off from the TRIGGER-state hold
+            // (officeTriggerState.qaHoldByAgentId, owned by
+            // eventTriggers), not the merged qaHoldByAgentId (which also
+            // folds in skill-trigger holds via
+            // buildOfficeSkillTriggerHoldMaps). A trigger hold can be
+            // cleared below; a skill-only hold cannot -- the skill
+            // source owns it and clearing trigger state would not move
+            // the agent, so that case is a no-op rather than pretending
+            // the toggle worked. The merged map is the union of the two
+            // sources, so skill-held = merged && !trigger-held.
+            const triggerQaHeld = Boolean(
+              officeTriggerState.qaHoldByAgentId[qaAgent.agentId],
+            );
+            const skillQaHeld =
+              !triggerQaHeld && Boolean(qaHoldByAgentId[qaAgent.agentId]);
+            if (skillQaHeld) {
+              return;
+            }
+            // Toggle: clicking qa_terminal again for an agent with a
+            // trigger-state QA hold clears it (2D parity with chat
+            // "leave the qa lab" and the 3D QA dismiss). Reuse the existing
+            // mechanisms on the same officeTriggerState -- no new state:
+            // clearOfficeAnimationTriggerHold first (the helper
+            // handleQaDismiss uses; it suppresses the current QA directive
+            // key so reconcile cannot resurrect the hold from transcript
+            // history), then the same synthetic "leave the qa lab" reducer
+            // event the chat release path sends.
+            if (triggerQaHeld) {
+              setOfficeTriggerState((previous) => {
+                const cleared = clearOfficeAnimationTriggerHold({
+                  state: previous,
+                  hold: "qa",
+                  agentId: qaAgent.agentId,
+                });
+                return reduceOfficeAnimationTriggerEvent({
+                  state: cleared,
+                  agents: state.agents,
+                  nowMs: Date.now(),
+                  event: {
+                    type: "event",
+                    event: "chat",
+                    payload: {
+                      runId: randomUUID(),
+                      sessionKey: qaAgent.sessionKey,
+                      state: "final",
+                      message: { role: "user", content: "leave the qa lab" },
+                    },
+                  },
+                });
+              });
+              return;
+            }
             setOfficeTriggerState((previous) =>
               reduceOfficeAnimationTriggerEvent({
                 state: previous,
@@ -4848,7 +5073,7 @@ export function OfficeScreen({
           layoutPreset="office"
           officeCenterSignal={officeCameraCenterSignal}
           animationState={officeAnimationState}
-          deskAssignmentByDeskUid={deskAssignmentByDeskUid}
+          deskAssignmentByDeskUid={effectiveDeskAssignmentByDeskUid}
           githubReviewAgentId={githubReviewAgentId}
           qaTestingAgentId={qaTestingAgentId}
           phoneBoothAgentId={activePhoneBoothAgentId}
@@ -5097,6 +5322,23 @@ export function OfficeScreen({
           />
         ) : null}
       </section>
+
+      {/* 2D standup board: the same StandupImmersiveScreen and props the
+          3D office renders inside RetroOffice3D, here as a React overlay
+          sibling of the canvas section above. The component root is
+          fixed inset-0 z-50, so it stacks over the Phaser canvas and
+          receives pointer events itself (close button included), exactly
+          as in 3D. Gated to 2D only because 3D renders its own instance;
+          opening is manual (PixelOffice2D Standup button, any phase) or
+          the mirrored auto-open effect above (in_progress + arrived). */}
+      {officeRenderMode === "2d" &&
+      standupBoardOpen &&
+      standupController.meeting ? (
+        <StandupImmersiveScreen
+          meeting={standupController.meeting}
+          onClose={() => setStandupBoardOpen(false)}
+        />
+      ) : null}
 
       {showEmptyFleetBanner ? (
         <div className="pointer-events-none fixed left-1/2 top-16 z-40 w-full max-w-xl -translate-x-1/2 px-4">
@@ -5605,6 +5847,8 @@ export function OfficeScreen({
               {focusedChatAgent ? (
                 <AgentChatPanel
                   agent={focusedChatAgent}
+                  hierarchyState={officeHierarchyLoaded ? officeHierarchy : null}
+                  hierarchyLoaded={officeHierarchyLoaded}
                   isSelected={false}
                   canSend={status === "connected"}
                   models={gatewayModels}

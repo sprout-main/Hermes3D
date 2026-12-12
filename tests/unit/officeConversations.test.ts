@@ -315,7 +315,7 @@ describe("formatAgentSubtitleText", () => {
       formatAgentSubtitleText(
         "technical planner and business systems analyst for Smartways. Converts Jira tickets into concrete implementation plans.",
       ),
-    ).toBe("technical planner…");
+    ).toBe("technical planner and business…");
   });
 
   it("cuts at a word boundary instead of mid-word", () => {
@@ -323,7 +323,7 @@ describe("formatAgentSubtitleText", () => {
       formatAgentSubtitleText(
         "senior full-stack software developer for Smartways",
       ),
-    ).toBe("senior full-stack…");
+    ).toBe("senior full-stack software…");
   });
 
   it("collapses whitespace and handles empties", () => {

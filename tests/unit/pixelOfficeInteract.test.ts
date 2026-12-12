@@ -154,6 +154,32 @@ describe("pixel meeting/QA wiring (CR-12 + follow-up)", () => {
     expect(scene).toContain("hierarchyLabelByAgentId");
   });
 
+  it("2D QA click toggles: held agent clears via existing leave mechanisms", () => {
+    const screen = readSource("src/features/office/screens/OfficeScreen.tsx");
+    const twoDStart = screen.indexOf("<PixelOffice2D");
+    const qaStart = screen.indexOf("onQaLabInteract", twoDStart);
+    expect(qaStart).toBeGreaterThan(-1);
+    const qaSlice = screen.slice(
+      qaStart,
+      screen.indexOf("officeTitle={officeTitle}", qaStart),
+    );
+    // Toggle guard reads the same qaHoldByAgentId state the chat path sets.
+    expect(qaSlice).toContain("qaHoldByAgentId[qaAgent.agentId]");
+    // Clear branch reuses the existing dismiss mechanisms on
+    // officeTriggerState: clearOfficeAnimationTriggerHold (handleQaDismiss)
+    // plus the synthetic "leave the qa lab" chat-release reducer event.
+    expect(qaSlice).toContain("clearOfficeAnimationTriggerHold");
+    expect(qaSlice).toContain('hold: "qa"');
+    expect(qaSlice).toContain("agentId: qaAgent.agentId");
+    expect(qaSlice).toContain('"leave the qa lab"');
+    // Set branch still uses the proven synthetic go-to event, after the
+    // toggle branch.
+    expect(qaSlice).toContain('"go to the qa lab"');
+    expect(qaSlice.indexOf('content: "leave the qa lab"')).toBeLessThan(
+      qaSlice.indexOf('content: "go to the qa lab"'),
+    );
+  });
+
   it("office screen passes meeting, qa, and standup arrivals to the 2D office", () => {
     const screen = readSource("src/features/office/screens/OfficeScreen.tsx");
     const twoDStart = screen.indexOf("<PixelOffice2D");

@@ -82,3 +82,16 @@ Ask the main thread e.g.: "Have verification/code-reviewer review the agents dep
 - Hierarchy canDelegate/canApprove display-only (standup gate enforced; delegation/approval enforcement is a later slice).
 - Builder map wiring (docs/office-builder-decision.md recommendation B now, A as ADR-gated Sprint 3).
 - Streaming response cap: bounded reader (cap + one chunk retained).
+
+## Sprint 3 (completed 2026-12-12)
+
+- experience: 2D standup board overlay enabled, QA toggle dismiss (trigger-hold targeted, active QA agent), standup sender agentId threaded and gated (canCallMeetings), subtitle clamp 20->34, builder occupancy-safe merge + focus refetch.
+- agents: per-approval canApprove gate (approval.agentId), loaded-aware fail-closed approvals with Deny exempt, parent resolve handler gated, spawn gate initiator proxy (main-like) with submit recheck + modal close on flip.
+- architecture: builder desk mapping helper + ADR (docs/adr-builder-wiring.md, updated 2026-12-12).
+- strategy: spec-status/CHANGELOG corrected to grep-verified enforcement claims (no office-screen approval-gating overclaim).
+
+### Remaining follow-ups (Sprint 4 candidates)
+- Full builder furniture/layout wiring into /office (desk-assignment slice landed; seatAnchor/facing geometry + PixelOffice2D seating parity pending).
+- True live-layout desk universe (custom-layout desks without settings holders).
+- Chat-text delegation is gateway-side and not hierarchy-gated; canReview flag display-only.
+- 2D standup board speaker flow parity beyond overlay enablement (arrivals + board present).

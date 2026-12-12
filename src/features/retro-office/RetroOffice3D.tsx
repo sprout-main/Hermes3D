@@ -6318,7 +6318,7 @@ export function RetroOffice3D({
               const gatewaySubtitle =
                 "subtitle" in agent ? agent.subtitle ?? null : null;
               // CR2-16: combine instead of replace -- role + team first,
-              // then the gateway subtitle; the nameplate's 20-char clamp
+              // then the gateway subtitle; the nameplate's 34-char clamp
               // trims the tail. With no team, show the gateway subtitle
               // alone (hierarchySubtitle stays null and falls through).
               const hierarchySubtitleParts =

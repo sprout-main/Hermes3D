@@ -302,7 +302,7 @@ const HierarchyAssignmentPanel = ({
         </label>
         <div className="rounded-md border border-border/50 bg-background/40 px-3 py-2.5">
           <div className="text-xs font-medium text-foreground">
-            Authority (derived, read-only)
+            Authority (derived from role)
           </div>
           <dl className="mt-2 grid grid-cols-2 gap-1.5 text-xs text-muted-foreground">
             {flagRows.map((row) => (
@@ -314,6 +314,9 @@ const HierarchyAssignmentPanel = ({
               </div>
             ))}
           </dl>
+          <p className="mt-2 text-[11px] text-muted-foreground">
+            Enforced for standups, approvals and spawn controls where a hierarchy profile is set. Chat delegation is not gated.
+          </p>
         </div>
         {saveError ? (
           <div className="text-xs text-red-500">{saveError}</div>

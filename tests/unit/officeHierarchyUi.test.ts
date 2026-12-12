@@ -188,6 +188,62 @@ describe("office hierarchy UI wiring (source guards)", () => {
     );
   });
 
+  it("OfficeScreen passes hierarchyLoaded alongside hierarchyState to AgentChatPanel (CR3-02)", () => {
+    const screenSource = readSource(
+      "src/features/office/screens/OfficeScreen.tsx",
+    );
+    const panelIndex = screenSource.indexOf("<AgentChatPanel");
+    expect(panelIndex).toBeGreaterThan(-1);
+    const panelProps = screenSource.slice(
+      panelIndex,
+      screenSource.indexOf("/>", panelIndex),
+    );
+    expect(panelProps).toContain(
+      "hierarchyState={officeHierarchyLoaded ? officeHierarchy : null}",
+    );
+    // Agents-department semantics: undefined = feature off (legacy
+    // callers), explicit false = fail-closed -- so OfficeScreen always
+    // passes the real loaded flag, never undefined.
+    expect(panelProps).toContain("hierarchyLoaded={officeHierarchyLoaded}");
+  });
+
+  it("2D QA toggle targets the active QA agent and keys off the trigger-state hold (CR3-06)", () => {
+    const screenSource = readSource(
+      "src/features/office/screens/OfficeScreen.tsx",
+    );
+    const qaStart = screenSource.indexOf("onQaLabInteract");
+    expect(qaStart).toBeGreaterThan(-1);
+    const qaSlice = screenSource.slice(
+      qaStart,
+      screenSource.indexOf("officeTitle={officeTitle}", qaStart),
+    );
+    // Target: active QA session agent first, else focused resolution.
+    expect(qaSlice).toContain("agentId === qaTestingAgentId");
+    expect(qaSlice).toContain("resolveStandupInitiatorAgent()");
+    // Toggle-off decision reads the TRIGGER-state hold, not the merged
+    // qaHoldByAgentId (trigger + skill holds).
+    expect(qaSlice).toContain(
+      "officeTriggerState.qaHoldByAgentId[qaAgent.agentId]",
+    );
+    expect(qaSlice).toContain("if (triggerQaHeld) {");
+    expect(qaSlice).not.toContain("if (qaHoldByAgentId[qaAgent.agentId]) {");
+    // Skill-only hold: no-op (the skill source owns that hold; clearing
+    // trigger state would pretend the toggle worked) -- and it returns
+    // before either the clear+leave or the set ("go to the qa lab") flow.
+    expect(qaSlice).toContain("const skillQaHeld");
+    expect(qaSlice).toContain("if (skillQaHeld) {");
+    expect(qaSlice.indexOf("if (skillQaHeld)")).toBeLessThan(
+      qaSlice.indexOf("if (triggerQaHeld)"),
+    );
+    expect(qaSlice.indexOf("if (skillQaHeld)")).toBeLessThan(
+      qaSlice.indexOf('"leave the qa lab"'),
+    );
+    // Trigger-held toggle-off keeps clear + leave; no-hold keeps set flow.
+    expect(qaSlice).toContain("clearOfficeAnimationTriggerHold");
+    expect(qaSlice).toContain('"leave the qa lab"');
+    expect(qaSlice).toContain('"go to the qa lab"');
+  });
+
   it("RetroOffice3D nameplate subtitle combines role + team + gateway subtitle (CR2-16)", () => {
     const retro = readSource("src/features/retro-office/RetroOffice3D.tsx");
     expect(retro).toContain("hierarchyState?: OfficeHierarchyState | null");
@@ -196,7 +252,7 @@ describe("office hierarchy UI wiring (source guards)", () => {
     expect(retro).toContain("hierarchySubtitle");
     // Combined, not replaced: role+team first (only when a team is set),
     // gateway subtitle appended; no team -> gateway subtitle alone via
-    // the hierarchySubtitle ?? gatewaySubtitle fallthrough. The 20-char
+    // the hierarchySubtitle ?? gatewaySubtitle fallthrough. The 34-char
     // clamp lives downstream in formatAgentSubtitleText.
     expect(retro).toContain("gatewaySubtitle");
     expect(retro).toContain("hierarchyProfile && hierarchyTeam");
@@ -224,6 +280,24 @@ describe("office hierarchy UI wiring (source guards)", () => {
       screenSource.indexOf("handleGithubReviewDismiss", triggerStart),
     );
     expect(triggerSlice).toContain("canInitiateStandup");
+    // CR3-04: the gate checks the actual sender when the request carries
+    // one, falling back to focused resolution only for sender-less
+    // requests -- a non-main sender with canCallMeetings=false is
+    // blocked even when main is focused.
+    expect(triggerSlice).toContain("senderAgentId?: string | null");
+    expect(triggerSlice).toContain(
+      "sender ?? resolveStandupInitiatorAgent()",
+    );
+    expect(triggerSlice).toContain(
+      "const gateAgentId = senderAgentId ?? initiator?.agentId;",
+    );
+    expect(screenSource).toContain("pendingStandupRequest.agentId");
+    expect(screenSource).toContain(
+      "(initiator ? { agentId: initiator.agentId } : {})",
+    );
+    const triggersSource = readSource("src/lib/office/eventTriggers.ts");
+    expect(triggersSource).toContain("agentId: params.agentId");
+    expect(triggersSource).toContain("agentId?: string;");
     // ...and the 3D round-table handler applies the same gate, so it is
     // not gated differently from 2D.
     const retroIndex = screenSource.indexOf("<RetroOffice3D");

@@ -51,6 +51,8 @@ export type PixelOffice2DProps = {
   /** CR2-15: hierarchy profiles; role/team second line on 2D nameplates. */
   hierarchyState?: OfficeHierarchyState | null;
   onStandupArrivalsChange?: (arrivedAgentIds: string[]) => void;
+  /** Opens the shared StandupImmersiveScreen board overlay (OfficeScreen-owned). */
+  onStandupBoardOpen?: () => void;
   officeTitle: string;
   officeTitleLoaded: boolean;
   onOfficeTitleChange?: (title: string) => void;
@@ -107,6 +109,7 @@ export function PixelOffice2D(props: PixelOffice2DProps) {
     standupMeeting = null,
     hierarchyState = null,
     onStandupArrivalsChange,
+    onStandupBoardOpen,
     officeTitle,
     officeTitleLoaded,
     gatewayStatus = "disconnected",
@@ -290,6 +293,27 @@ export function PixelOffice2D(props: PixelOffice2DProps) {
           ) : null}
         </div>
       </div>
+
+      {standupMeeting && onStandupBoardOpen ? (
+        <button
+          type="button"
+          onClick={onStandupBoardOpen}
+          title="Open standup board"
+          className="absolute top-14 left-3 z-20 rounded-md border border-emerald-400/35 bg-[#071018]/92 px-2.5 py-1.5 text-left backdrop-blur-sm transition-all hover:border-emerald-300/55"
+        >
+          <span className="block font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-emerald-200">
+            Standup
+          </span>
+          <span className="mt-0.5 block text-[10px] text-white/70">
+            {standupMeeting.phase === "gathering"
+              ? "Gathering in meeting room."
+              : standupMeeting.arrivedAgentIds.length +
+                "/" +
+                standupMeeting.participantOrder.length +
+                " arrived"}
+          </span>
+        </button>
+      ) : null}
 
       {/* Toolbar — top right. */}
       <div className="absolute top-3 right-3 z-20 flex items-center gap-2">

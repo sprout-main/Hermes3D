@@ -15,7 +15,7 @@ import type {
 import { AgentModelProps } from "@/features/retro-office/objects/types";
 
 const MAX_NAMEPLATE_TEXT_LENGTH = 10;
-const MAX_SUBTITLE_TEXT_LENGTH = 20;
+const MAX_SUBTITLE_TEXT_LENGTH = 34;
 const MAX_SPEECH_BUBBLE_TEXT_LENGTH = 180;
 const MAX_SPEECH_BUBBLE_LINES = 4;
 
