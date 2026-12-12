@@ -205,7 +205,16 @@ import {
   extractPublishedDeskAssignments,
   resolveBuilderDeskAssignments,
 } from "@/lib/office/builderDeskMapping";
-import { materializeDefaults } from "@/features/retro-office/core/furnitureDefaults";
+import {
+  materializeDefaults,
+  OFFICE_DEPARTMENT_DESK_ID_PREFIX,
+  OFFICE_DEPARTMENT_DESK_IDS,
+} from "@/features/retro-office/core/furnitureDefaults";
+import {
+  OFFICE_DEPARTMENTS,
+  departmentForAgent,
+  departmentRoster,
+} from "@/lib/office/departments";
 import { buildOfficeSkillTriggerHoldMaps } from "@/lib/office/places";
 import type { MockPhoneCallScenario } from "@/lib/office/call/types";
 import type { MockTextMessageScenario } from "@/lib/office/text/types";
@@ -1640,6 +1649,10 @@ export function OfficeScreen({
         ...Object.keys(deskAssignmentByDeskUid),
       ]),
     ).filter((deskUid) => {
+      // CR4-03: department-cluster desks (dept-* stable ids) are excluded
+      // from the builder universe so builder resolution never consumes
+      // department seating; the department fill below still uses them.
+      if (deskUid.startsWith(OFFICE_DEPARTMENT_DESK_ID_PREFIX)) return false;
       const holderAgentId = deskAssignmentByDeskUid[deskUid];
       return !holderAgentId || mappedPublishedAgentIds.has(holderAgentId);
     });
@@ -1648,18 +1661,66 @@ export function OfficeScreen({
       availableDeskIds,
     );
     const mappedAgentIds = new Set(Object.keys(builderResolved));
-    if (mappedAgentIds.size === 0) return deskAssignmentByDeskUid;
-    const next: Record<string, string> = {};
-    for (const [deskUid, agentId] of Object.entries(deskAssignmentByDeskUid)) {
-      if (!mappedAgentIds.has(agentId)) {
-        next[deskUid] = agentId;
+    const merged: Record<string, string> = {};
+    if (mappedAgentIds.size !== 0) {
+      for (const [deskUid, agentId] of Object.entries(deskAssignmentByDeskUid)) {
+        if (!mappedAgentIds.has(agentId)) {
+          merged[deskUid] = agentId;
+        }
+      }
+      for (const [agentId, deskUid] of Object.entries(builderResolved)) {
+        merged[deskUid] = agentId;
+      }
+    } else {
+      for (const [deskUid, agentId] of Object.entries(deskAssignmentByDeskUid)) {
+        merged[deskUid] = agentId;
       }
     }
-    for (const [agentId, deskUid] of Object.entries(builderResolved)) {
-      next[deskUid] = agentId;
+    // Department clusters (experience): agents with a department profile
+    // but no desk above (settings and builder assignments always win, and
+    // are never mutated here) fill free desks from their department
+    // cluster (stable dept-<dept>-desk-<n> ids from furnitureDefaults).
+    // Desks occupied in the merged map by anyone are excluded.
+    const seatedAgentIds = new Set(Object.values(merged));
+    const occupiedDeskUids = new Set(Object.keys(merged));
+    const withDepartments: Record<string, string> = { ...merged };
+    let filledDepartmentDesk = false;
+    for (const agent of state.agents) {
+      if (seatedAgentIds.has(agent.agentId)) continue;
+      const departmentId = departmentForAgent(officeHierarchy, agent.agentId);
+      if (!departmentId) continue;
+      const freeDeskUid = OFFICE_DEPARTMENT_DESK_IDS[departmentId].find(
+        (deskUid) => !occupiedDeskUids.has(deskUid),
+      );
+      if (!freeDeskUid) continue;
+      withDepartments[freeDeskUid] = agent.agentId;
+      occupiedDeskUids.add(freeDeskUid);
+      seatedAgentIds.add(agent.agentId);
+      filledDepartmentDesk = true;
     }
-    return next;
-  }, [deskAssignmentByDeskUid, publishedDeskAssignments]);
+    if (!filledDepartmentDesk) {
+      return mappedAgentIds.size === 0 ? deskAssignmentByDeskUid : merged;
+    }
+    return withDepartments;
+  }, [
+    deskAssignmentByDeskUid,
+    publishedDeskAssignments,
+    officeHierarchy,
+    state.agents,
+  ]);
+
+  const departmentRosters = useMemo(
+    () =>
+      OFFICE_DEPARTMENTS.map((department) => ({
+        department,
+        roster: departmentRoster(
+          officeHierarchy,
+          state.agents.map((agent) => agent.agentId),
+          department.id,
+        ),
+      })),
+    [officeHierarchy, state.agents],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -5841,6 +5902,65 @@ export function OfficeScreen({
                   })
                 )}
               </div>
+              {!chatRosterCollapsed ? (
+                <div className="border-t border-white/10 px-3 py-2">
+                  <div className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-widest text-white/60">
+                    Departments
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    {departmentRosters.map(({ department, roster }) => {
+                      const leadAgent =
+                        roster.leadAgentId
+                          ? state.agents.find(
+                              (agent) => agent.agentId === roster.leadAgentId,
+                            )
+                          : undefined;
+                      const canFocusLead = Boolean(
+                        roster.leadAgentId &&
+                          leadAgent &&
+                          !isRemoteOfficeAgentId(leadAgent.agentId),
+                      );
+                      return (
+                        <button
+                          key={department.id}
+                          type="button"
+                          disabled={!canFocusLead}
+                          onClick={() => {
+                            if (roster.leadAgentId) {
+                              focusLocalAgent(roster.leadAgentId, {
+                                openChat: false,
+                              });
+                            }
+                          }}
+                          className="flex items-center gap-2 rounded px-1.5 py-1 text-left transition hover:bg-white/5 disabled:cursor-default disabled:opacity-60"
+                          title={
+                            canFocusLead
+                              ? "Focus " + department.name + " lead"
+                              : department.name + " department"
+                          }
+                        >
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: department.color }}
+                          />
+                          <span className="font-mono text-[11px] text-white/80">
+                            {department.name}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-white/45">
+                            {leadAgent?.name ?? roster.leadAgentId ?? "No lead"}
+                          </span>
+                          <span
+                            className="font-mono text-[10px] text-white/40"
+                            title={roster.members.length + " members (excluding lead)"}
+                          >
+                            {roster.members.length}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
             </div>
 
             <div className="flex min-w-0 flex-1 flex-col">

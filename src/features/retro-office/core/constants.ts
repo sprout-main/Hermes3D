@@ -8,6 +8,8 @@ export const GYM_ROOM_MIGRATION_KEY = "hermes-office-gym-room-migration-v3";
 export const QA_LAB_MIGRATION_KEY = "hermes-office-qa-lab-migration-v3";
 export const PHONE_BOOTH_MIGRATION_KEY = "hermes-office-phone-booth-migration-v1";
 export const SMS_BOOTH_MIGRATION_KEY = "hermes-office-sms-booth-migration-v1";
+export const DEPARTMENT_AREAS_MIGRATION_KEY =
+  "hermes-office-department-areas-migration-v1";
 export const ROTATION_STEP_DEG = 15;
 export const WALL_THICKNESS = 8;
 export const DOOR_THICKNESS = 8;

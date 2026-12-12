@@ -95,3 +95,17 @@ Ask the main thread e.g.: "Have verification/code-reviewer review the agents dep
 - True live-layout desk universe (custom-layout desks without settings holders).
 - Chat-text delegation is gateway-side and not hierarchy-gated; canReview flag display-only.
 - 2D standup board speaker flow parity beyond overlay enablement (arrivals + board present).
+
+## Sprint 4 (completed 2026-12-12)
+
+- experience: department offices in 3D (stable desk clusters per department near place anchors, migration-flagged ensure), department seating fill after builder merge (occupancy-safe, excludes dept desks from builder zip), Departments panel in the office roster, departments module (roster + member guidelines generator) and spawn-order helpers.
+- agents: demo gateway department-lead roster (demo-lead-<dept>), spawn-by-order UI from roster leads (packet -> create modal prefill -> profile apply on submit -> guidelines+task delivered to created agent), stale-packet lifecycle fixes, adapter agents.update label refresh.
+- architecture: validated single department resolver in hierarchy.ts, corporate firm model doc (docs/corporate-firm-model.md) with authority matrix and spawn protocol.
+- verification: firm agent-file guards (modes, own-department spawn permission sets, charter anchors), department guidelines/spawn tests, spawn lifecycle guards.
+- firm standard: all 12 .opencode agent files rewritten - department charter, numbered Member Rules, authority flags, reporting line, spawn protocol; leads mode:all spawn-scoped to own department, members mode:subagent spawn-locked. OpenCode constraint honored: subagents cannot spawn subagents, so a lead running as primary spawns directly (Path A) and a spawned lead sends its spawn packet to the Team Leader who spawns on its order (Path B, logged in packet).
+
+### Remaining follow-ups (Sprint 5 candidates)
+- Full builder furniture/layout port into /office + PixelOffice2D seating parity + seatAnchor/facing geometry.
+- True live-layout desk universe for custom layouts (current universe: renderer default desks union settings keys).
+- Chat-text delegation gateway-side gating; canReview enforcement surface (display-only today).
+- AgentCreateModal role/description fields for spawn packets (banner + chat delivery landed instead).

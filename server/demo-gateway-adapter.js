@@ -36,7 +36,70 @@ const agents = new Map([
       workspace: "/demo/builder",
     },
   ],
+  [
+    "demo-lead-strategy",
+    {
+      id: "demo-lead-strategy",
+      name: "Strategy Lead",
+      title: "Strategy Lead",
+      role: "Strategy Lead",
+      description: "Strategy Lead — strategy department (meeting_room) — priorities, roadmap, standups",
+      workspace: "/demo/strategy-lead",
+    },
+  ],
+  [
+    "demo-lead-architecture",
+    {
+      id: "demo-lead-architecture",
+      name: "Architecture Lead",
+      title: "Architecture Lead",
+      role: "Architecture Lead",
+      description: "Architecture Lead — architecture department (server_room) — runtime, settings, trust boundary",
+      workspace: "/demo/architecture-lead",
+    },
+  ],
+  [
+    "demo-lead-agents",
+    {
+      id: "demo-lead-agents",
+      name: "Agents Lead",
+      title: "Agents Lead",
+      role: "Agents Lead",
+      description: "Agents Lead — agents department (server_room gateway bay) — gateway adapters, skills, delegation",
+      workspace: "/demo/agents-lead",
+    },
+  ],
+  [
+    "demo-lead-experience",
+    {
+      id: "demo-lead-experience",
+      name: "Experience Lead",
+      title: "Experience Lead",
+      role: "Experience Lead",
+      description: "Experience Lead — experience department (jukebox studio) — 3D/2D office experience",
+      workspace: "/demo/experience-lead",
+    },
+  ],
+  [
+    "demo-lead-verification",
+    {
+      id: "demo-lead-verification",
+      name: "Verification Lead",
+      title: "Verification Lead",
+      role: "Verification Lead",
+      description: "Verification Lead — verification department (qa_lab) — QA gate, compliance",
+      workspace: "/demo/verification-lead",
+    },
+  ],
 ]);
+
+const LEAD_LABELS = {
+  strategy: { place: "meeting_room", charter: "priorities, roadmap, standups" },
+  architecture: { place: "server_room", charter: "runtime, settings, trust boundary" },
+  agents: { place: "server_room gateway bay", charter: "gateway adapters, skills, delegation" },
+  experience: { place: "jukebox studio", charter: "3D/2D office experience" },
+  verification: { place: "qa_lab", charter: "QA gate, compliance" },
+};
 
 const files = new Map();
 const sessionSettings = new Map();
@@ -86,6 +149,8 @@ function agentListPayload() {
     workspace: agent.workspace,
     identity: { name: agent.name, emoji: "🤖" },
     role: agent.role,
+    ...(agent.title ? { title: agent.title } : {}),
+    ...(agent.description ? { description: agent.description } : {}),
   }));
 }
 
@@ -145,8 +210,26 @@ async function handleMethod(method, params, id, sendEvent) {
       const agentId = typeof p.agentId === "string" ? p.agentId.trim() : "";
       const agent = agents.get(agentId);
       if (!agent) return resErr(id, "not_found", `Agent ${agentId} not found`);
-      if (typeof p.name === "string" && p.name.trim()) agent.name = p.name.trim();
-      if (typeof p.role === "string") agent.role = p.role.trim();
+      const nameChanged = typeof p.name === "string" && p.name.trim().length > 0;
+      const roleChanged = typeof p.role === "string";
+      if (nameChanged) agent.name = p.name.trim();
+      if (roleChanged) agent.role = p.role.trim();
+      if (nameChanged || roleChanged) {
+        const leadDepartment = agent.id.startsWith("demo-lead-")
+          ? agent.id.slice("demo-lead-".length)
+          : null;
+        const label = leadDepartment ? LEAD_LABELS[leadDepartment] : null;
+        if (label) {
+          const patternTitle =
+            leadDepartment.charAt(0).toUpperCase() + leadDepartment.slice(1) + " Lead";
+          const title = agent.role && agent.role.trim() ? agent.role.trim() : patternTitle;
+          agent.title = title;
+          agent.description = `${title} — ${leadDepartment} department (${label.place}) — ${label.charter}`;
+        } else {
+          delete agent.title;
+          delete agent.description;
+        }
+      }
       return resOk(id, { ok: true, removedBindings: 0 });
     }
 

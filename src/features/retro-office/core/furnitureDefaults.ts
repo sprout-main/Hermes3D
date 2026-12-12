@@ -13,6 +13,7 @@ import {
 import { nextUid } from "@/features/retro-office/core/geometry";
 import {
   hasAtmMigrationApplied,
+  hasDepartmentAreasMigrationApplied,
   hasGymRoomMigrationApplied,
   hasPhoneBoothMigrationApplied,
   hasQaLabMigrationApplied,
@@ -23,6 +24,7 @@ import type {
   FurnitureItem,
   FurnitureSeed,
 } from "@/features/retro-office/core/types";
+import type { DepartmentId } from "@/lib/office/departments";
 
 export type OfficeLayoutPreset = "office" | "lobby";
 
@@ -453,6 +455,107 @@ const DEFAULT_LOBBY_FURNITURE: FurnitureSeed[] = [
   ...DEFAULT_ART_ROOM_ITEMS,
 ];
 
+// Department desk clusters (experience): 4 desk_cubicle desks per department
+// in distinct areas near each department's place anchor. The furniture kind
+// system has no zone/label kind (unknown types have no size/model), so
+// departments are desks only here; named department zones live in the schema
+// starter map (desk_zone). Ids are stable in both fields the existing
+// defaults use: _uid (the deskAssignmentByDeskUid key) and id. Desk size is
+// 100x55 (geometry.ts), so cluster origins keep >=4 units clear of existing
+// large furniture and desks; existing furniture is never moved.
+// - strategy: west-north, near the meeting round table / meeting seats
+// - architecture: south band east of the server room (x0-230, y560-720)
+// - agents: north bay (560-770, 140-270), opposite architecture's south bay
+// - experience: row between the desk rows at y400, near the jukebox (20,380)
+// - verification: single column inside the QA lab, west of the QA lab
+//   end wall (QA_LAB_END_X=1534, a full-height wall with no door east of
+//   it, so the previous far-east strip was sealed and overflowed the
+//   1800-wide canvas); x=1420 + desk width 100 stays <=1534 and reachable
+//   via the QA lab west door. CR4-02.
+export const OFFICE_DEPARTMENT_DESK_ID_PREFIX = "dept-";
+
+const departmentDesk = (
+  departmentId: DepartmentId,
+  index: number,
+  x: number,
+  y: number,
+): FurnitureItem => {
+  const stableId =
+    OFFICE_DEPARTMENT_DESK_ID_PREFIX +
+    departmentId +
+    "-desk-" +
+    String(index);
+  return { _uid: stableId, id: stableId, type: "desk_cubicle", x, y };
+};
+
+export const OFFICE_DEPARTMENT_DESK_IDS: Record<DepartmentId, readonly string[]> = {
+  strategy: [
+    "dept-strategy-desk-1",
+    "dept-strategy-desk-2",
+    "dept-strategy-desk-3",
+    "dept-strategy-desk-4",
+  ],
+  architecture: [
+    "dept-architecture-desk-1",
+    "dept-architecture-desk-2",
+    "dept-architecture-desk-3",
+    "dept-architecture-desk-4",
+  ],
+  agents: [
+    "dept-agents-desk-1",
+    "dept-agents-desk-2",
+    "dept-agents-desk-3",
+    "dept-agents-desk-4",
+  ],
+  experience: [
+    "dept-experience-desk-1",
+    "dept-experience-desk-2",
+    "dept-experience-desk-3",
+    "dept-experience-desk-4",
+  ],
+  verification: [
+    "dept-verification-desk-1",
+    "dept-verification-desk-2",
+    "dept-verification-desk-3",
+    "dept-verification-desk-4",
+  ],
+};
+
+export const OFFICE_DEPARTMENT_DESK_ID_LIST: readonly string[] = [
+  ...OFFICE_DEPARTMENT_DESK_IDS.strategy,
+  ...OFFICE_DEPARTMENT_DESK_IDS.architecture,
+  ...OFFICE_DEPARTMENT_DESK_IDS.agents,
+  ...OFFICE_DEPARTMENT_DESK_IDS.experience,
+  ...OFFICE_DEPARTMENT_DESK_IDS.verification,
+];
+
+const DEPARTMENT_DESK_ITEMS: FurnitureItem[] = [
+  departmentDesk("strategy", 1, 225, 185),
+  departmentDesk("strategy", 2, 340, 185),
+  departmentDesk("strategy", 3, 225, 245),
+  departmentDesk("strategy", 4, 340, 245),
+  departmentDesk("architecture", 1, 600, 620),
+  departmentDesk("architecture", 2, 720, 620),
+  departmentDesk("architecture", 3, 600, 690),
+  departmentDesk("architecture", 4, 720, 690),
+  departmentDesk("agents", 1, 560, 165),
+  departmentDesk("agents", 2, 670, 165),
+  departmentDesk("agents", 3, 560, 240),
+  departmentDesk("agents", 4, 670, 240),
+  departmentDesk("experience", 1, 110, 400),
+  departmentDesk("experience", 2, 230, 400),
+  departmentDesk("experience", 3, 350, 400),
+  departmentDesk("experience", 4, 470, 400),
+  departmentDesk("verification", 1, 1420, 150),
+  departmentDesk("verification", 2, 1420, 250),
+  departmentDesk("verification", 3, 1420, 370),
+  departmentDesk("verification", 4, 1420, 500),
+];
+
+/** All department cluster desks (CR4-02 bounds guard reads this list). */
+export const OFFICE_DEPARTMENT_DESKS: readonly FurnitureItem[] =
+  DEPARTMENT_DESK_ITEMS;
+
 const DEFAULT_FURNITURE: FurnitureSeed[] = [
   { type: "round_table", x: 50, y: 50, r: 90 },
   { type: "chair", x: 130, y: 50, facing: 0 },
@@ -555,15 +658,23 @@ const DEFAULT_FURNITURE: FurnitureSeed[] = [
   ...DEFAULT_ART_ROOM_ITEMS,
   DEFAULT_SMS_BOOTH,
   { type: "chair", x: 100, y: 200, facing: 180 },
+  // Appended last so existing materializeDefaults indices (office_<index>
+  // _uids) are unchanged; department desks carry their stable _uid.
+  ...DEPARTMENT_DESK_ITEMS,
 ];
 
 export const materializeDefaults = (
   preset: OfficeLayoutPreset = "office",
 ): FurnitureItem[] =>
-  (preset === "lobby" ? DEFAULT_LOBBY_FURNITURE : DEFAULT_FURNITURE).map((item, index) => ({
-    ...item,
-    _uid: `${preset}_${index}`,
-  }));
+  (preset === "lobby" ? DEFAULT_LOBBY_FURNITURE : DEFAULT_FURNITURE).map((item, index) => {
+    // Department desk seeds carry a stable _uid (dept-<dept>-desk-<n>) that
+    // deskAssignmentByDeskUid keys must match; preserve it when present.
+    const explicitUid = (item as Partial<FurnitureItem>)._uid;
+    return {
+      ...item,
+      _uid: explicitUid ?? `${preset}_${index}`,
+    };
+  });
 
 export const isRetiredPingPongLamp = (item: FurnitureItem) =>
   item.type === "lamp" &&
@@ -797,4 +908,35 @@ export const ensureOfficeQaLab = (items: FurnitureItem[]): FurnitureItem[] => {
     ...items,
     ...DEFAULT_QA_LAB_ITEMS.map((item) => ({ ...item, _uid: nextUid() })),
   ];
+};
+
+/**
+ * Adds any missing department cluster desks (stable _uid/id) to a layout.
+ * Idempotent per desk: desks already present by _uid or id are skipped, so
+ * existing furniture (including user-moved department desks) is untouched.
+ * Fresh default layouts already include the clusters via
+ * materializeDefaults; this covers persisted layouts that predate them.
+ * Same materialization path as the other ensure* helpers: callers chain it
+ * with them (e.g. RetroOffice3D buildInitialFurnitureLayout). Like the other
+ * migration-flagged ensures, once the migration flag is marked (on mount,
+ * as with atm/gym/qa), missing desks are NOT resurrected, so deliberate
+ * deletions stay deleted.
+ */
+export const ensureOfficeDepartmentAreas = (
+  items: FurnitureItem[],
+): FurnitureItem[] => {
+  const presentUids = new Set(items.map((item) => item._uid));
+  const presentIds = new Set(
+    items
+      .map((item) => item.id)
+      .filter((id): id is string => typeof id === "string" && id.length > 0),
+  );
+  const missing = DEPARTMENT_DESK_ITEMS.filter(
+    (desk) =>
+      !presentUids.has(desk._uid) &&
+      !(typeof desk.id === "string" && presentIds.has(desk.id)),
+  );
+  if (missing.length === 0) return items;
+  if (hasDepartmentAreasMigrationApplied()) return items;
+  return [...items, ...missing.map((desk) => ({ ...desk }))];
 };

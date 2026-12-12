@@ -45,7 +45,22 @@ import {
 import { buildAvatarDataUrl } from "@/lib/avatars/multiavatar";
 import { createStudioSettingsCoordinator } from "@/lib/studio/coordinator";
 import { resolveOfficeHierarchy } from "@/lib/studio/settings";
-import type { OfficeHierarchyState } from "@/lib/office/hierarchy";
+import {
+  normalizeOfficeHierarchyState,
+  profileForRole,
+  type OfficeHierarchyState,
+} from "@/lib/office/hierarchy";
+import {
+  OFFICE_DEPARTMENTS,
+  departmentRoster,
+  withDemoDepartmentLeadProfiles,
+  type DepartmentId,
+} from "@/lib/office/departments";
+import {
+  buildSpawnOrder,
+  canLeadSpawn,
+  type SpawnOrder,
+} from "@/lib/office/departmentSpawn";
 import {
   type AgentAvatarProfile,
   createDefaultAgentAvatarProfile,
@@ -149,6 +164,21 @@ const resolveNextNewAgentName = (agents: AgentState[]) => {
   throw new Error("Unable to allocate a unique agent name.");
 };
 
+export const resolveSpawnMemberName = (
+  departmentId: string,
+  existingAgentIds: readonly string[]
+): string => {
+  const department = departmentId.trim().toLowerCase();
+  const taken = new Set(
+    existingAgentIds.map((entry) => entry.trim().toLowerCase()).filter((entry) => entry.length > 0)
+  );
+  for (let index = 1; index < 10000; index += 1) {
+    const candidate = `${department}-member-${index}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return `${department}-member-10000`;
+};
+
 const AgentsPageScreen = () => {
   const router = useRouter();
   const pathname = usePathname();
@@ -239,6 +269,7 @@ const AgentsPageScreen = () => {
     useState<GatewayModelPolicySnapshot | null>(null);
   const [createAgentBusy, setCreateAgentBusy] = useState(false);
   const [createAgentModalOpen, setCreateAgentModalOpen] = useState(false);
+  const [pendingSpawnOrder, setPendingSpawnOrder] = useState<SpawnOrder | null>(null);
   const [createAgentModalError, setCreateAgentModalError] = useState<string | null>(null);
   const [mobilePane, setMobilePane] = useState<MobilePane>("chat");
   const [inspectSidebar, setInspectSidebar] = useState<InspectSidebarState>(null);
@@ -314,8 +345,30 @@ const AgentsPageScreen = () => {
     if (spawnDisabledByHierarchy && createAgentModalOpen) {
       setCreateAgentModalOpen(false);
       setCreateAgentModalError(null);
+      setPendingSpawnOrder(null);
     }
   }, [createAgentModalOpen, spawnDisabledByHierarchy]);
+  const departmentRows = useMemo(() => {
+    const sourceState: OfficeHierarchyState = hierarchyState ?? { byAgentId: {}, teams: [] };
+    const liveAgentIds = agents.map((entry) => entry.agentId);
+    const stateWithDemoProfiles = withDemoDepartmentLeadProfiles(sourceState, liveAgentIds);
+    return OFFICE_DEPARTMENTS.map((department) => {
+      const roster = departmentRoster(stateWithDemoProfiles, liveAgentIds, department.id);
+      const leadId = roster.leadAgentId;
+      const canSpawn = Boolean(
+        hierarchyLoaded &&
+          hierarchyState &&
+          leadId &&
+          canLeadSpawn(stateWithDemoProfiles, leadId, department.id)
+      );
+      return {
+        department,
+        leadAgentId: roster.leadAgentId,
+        memberCount: roster.members.length,
+        canSpawn,
+      };
+    });
+  }, [agents, hierarchyLoaded, hierarchyState]);
   const focusedAgentRunning = focusedAgent?.status === "running";
   const focusedAgentStopDisabledReason = useMemo(() => {
     if (!focusedAgent) return null;
@@ -413,6 +466,12 @@ const AgentsPageScreen = () => {
       return "New Agent";
     }
   }, [state.agents]);
+  const effectiveSuggestedCreateAgentName = pendingSpawnOrder
+    ? resolveSpawnMemberName(
+        pendingSpawnOrder.departmentId,
+        agents.map((entry) => entry.agentId)
+      )
+    : suggestedCreateAgentName;
   const faviconSeed = useMemo(() => {
     const firstAgent = agents[0];
     const seed = firstAgent?.avatarSeed ?? firstAgent?.agentId ?? "";
@@ -908,9 +967,51 @@ const AgentsPageScreen = () => {
     if (createAgentBlock) return;
     if (restartingMutationBlock) return;
     if (spawnDisabledByHierarchy) return;
+    setPendingSpawnOrder(null);
     setCreateAgentModalError(null);
     setCreateAgentModalOpen(true);
   }, [createAgentBlock, createAgentBusy, restartingMutationBlock, spawnDisabledByHierarchy]);
+
+  const handleSpawnMemberForDepartment = useCallback(
+    (departmentId: DepartmentId) => {
+      if (createAgentBusy) return;
+      if (createAgentBlock) return;
+      if (restartingMutationBlock) return;
+      if (spawnDisabledByHierarchy) return;
+      if (!hierarchyLoaded || !hierarchyState) return;
+      const liveAgentIds = agents.map((entry) => entry.agentId);
+      const stateWithDemoProfiles = withDemoDepartmentLeadProfiles(
+        hierarchyState,
+        liveAgentIds
+      );
+      const leadId = departmentRoster(
+        stateWithDemoProfiles,
+        liveAgentIds,
+        departmentId
+      ).leadAgentId;
+      if (!leadId) return;
+      const department = OFFICE_DEPARTMENTS.find((entry) => entry.id === departmentId);
+      const packet = buildSpawnOrder(
+        stateWithDemoProfiles,
+        leadId,
+        departmentId,
+        `Spawned ${department?.name ?? departmentId} member via spawn-by-order`
+      );
+      if (!packet) return;
+      setPendingSpawnOrder(packet);
+      setCreateAgentModalError(null);
+      setCreateAgentModalOpen(true);
+    },
+    [
+      agents,
+      createAgentBusy,
+      createAgentBlock,
+      hierarchyLoaded,
+      hierarchyState,
+      restartingMutationBlock,
+      spawnDisabledByHierarchy,
+    ]
+  );
 
   const persistAvatarProfile = useCallback(
     (agentId: string, profile: AgentAvatarProfile) => {
@@ -937,6 +1038,7 @@ const AgentsPageScreen = () => {
         setCreateAgentModalError("Spawning disabled by hierarchy role");
         return;
       }
+      let spawnPacketForDelivery: SpawnOrder | null = null;
       await runCreateAgentMutationLifecycle(
         {
           payload,
@@ -955,6 +1057,57 @@ const AgentsPageScreen = () => {
                 created.id,
                 createDefaultAgentAvatarProfile(avatarSeed)
               );
+            }
+            if (pendingSpawnOrder && hierarchyState) {
+              const packet = pendingSpawnOrder;
+              const currentStateWithDemo = withDemoDepartmentLeadProfiles(
+                hierarchyState,
+                agents.map((entry) => entry.agentId)
+              );
+              const rebuiltPacket = buildSpawnOrder(
+                currentStateWithDemo,
+                packet.fromLeadId,
+                packet.departmentId,
+                packet.taskSummary
+              );
+              const profileMatches = Boolean(
+                rebuiltPacket &&
+                  rebuiltPacket.profile.role === packet.profile.role &&
+                  rebuiltPacket.profile.teamId === packet.profile.teamId &&
+                  rebuiltPacket.profile.departmentId === packet.profile.departmentId &&
+                  rebuiltPacket.profile.reportsToAgentId ===
+                    packet.profile.reportsToAgentId
+              );
+              if (
+                !canLeadSpawn(
+                  currentStateWithDemo,
+                  packet.fromLeadId,
+                  packet.departmentId
+                ) ||
+                !profileMatches
+              ) {
+                setPendingSpawnOrder(null);
+                const recheckError =
+                  "Spawn order is no longer valid for this department lead; hierarchy profile was not applied.";
+                setCreateAgentModalError(recheckError);
+                setError(recheckError);
+              } else {
+                const nextHierarchy = normalizeOfficeHierarchyState({
+                  ...hierarchyState,
+                  byAgentId: {
+                    ...hierarchyState.byAgentId,
+                    [created.id]: profileForRole(created.id, packet.profile.role, {
+                      reportsToAgentId: packet.profile.reportsToAgentId,
+                      teamId: packet.profile.teamId,
+                      departmentId: packet.profile.departmentId,
+                    }),
+                  },
+                });
+                settingsCoordinator.schedulePatch({ hierarchy: nextHierarchy }, 0);
+                setHierarchyState(nextHierarchy);
+                setPendingSpawnOrder(null);
+                spawnPacketForDelivery = packet;
+              }
             }
             flushPendingDraft(focusedAgent?.agentId ?? null);
             focusFilterTouchedRef.current = true;
@@ -1018,6 +1171,32 @@ const AgentsPageScreen = () => {
                 setMobilePane("chat");
               },
             });
+            if (spawnPacketForDelivery) {
+              const packet = spawnPacketForDelivery;
+              try {
+                const createdAgent =
+                  stateRef.current.agents.find(
+                    (entry) => entry.agentId === completion.agentId
+                  ) ?? null;
+                if (!createdAgent) {
+                  throw new Error("Created agent not loaded yet.");
+                }
+                const deliveryMessage = [
+                  `Spawn order from ${packet.fromLeadId} (${packet.departmentId}): ${packet.taskSummary}`,
+                  "Guidelines:",
+                  ...packet.guidelines,
+                ].join("\n");
+                await handleChatSend(
+                  createdAgent.agentId,
+                  createdAgent.sessionKey,
+                  deliveryMessage
+                );
+              } catch {
+                setError(
+                  "Agent created, but its spawn-order task and guidelines could not be delivered."
+                );
+              }
+            }
           },
           setCreateAgentModalError,
           setCreateAgentBusy,
@@ -1029,6 +1208,8 @@ const AgentsPageScreen = () => {
       );
     },
     [
+      agents,
+      handleChatSend,
       client,
       createAgentBusy,
       createAgentBlock,
@@ -1044,6 +1225,9 @@ const AgentsPageScreen = () => {
       setError,
       spawnDisabledByHierarchy,
       status,
+      hierarchyState,
+      pendingSpawnOrder,
+      settingsCoordinator,
     ]
   );
 
@@ -1058,6 +1242,7 @@ const AgentsPageScreen = () => {
     const handleTimeout = () => {
       setCreateAgentBlock(null);
       setCreateAgentModalOpen(false);
+      setPendingSpawnOrder(null);
       void loadAgents();
       setError("Agent creation timed out.");
     };
@@ -1748,6 +1933,57 @@ const AgentsPageScreen = () => {
                     Spawning disabled by hierarchy role
                   </p>
                 ) : null}
+                <section aria-label="Departments" data-testid="agents-departments" className="px-3 pt-2">
+                  <h2 className="text-[11px] font-semibold text-muted-foreground">Departments</h2>
+                  {!hierarchyLoaded ? (
+                    <p
+                      data-testid="agents-departments-loading"
+                      className="pt-1 text-[11px] text-muted-foreground"
+                    >
+                      Hierarchy loading — spawn-by-order unavailable.
+                    </p>
+                  ) : null}
+                  <ul className="pt-1">
+                    {departmentRows.map((row) => (
+                      <li
+                        key={row.department.id}
+                        data-testid={'agents-department-' + row.department.id}
+                        className="flex items-center gap-2 py-1 text-[12px]"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="inline-block h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: row.department.color }}
+                        />
+                        <span className="font-medium">{row.department.name}</span>
+                        <span className="text-muted-foreground">{row.leadAgentId ?? "No lead"}</span>
+                        <span className="text-muted-foreground">
+                          {row.memberCount + (row.memberCount === 1 ? " member" : " members")}
+                        </span>
+                        {!hierarchyLoaded ? (
+                          <button
+                            type="button"
+                            disabled
+                            data-testid={'agents-spawn-' + row.department.id}
+                            className="ui-btn-secondary ml-auto px-2 py-1 text-[11px] disabled:opacity-60"
+                          >
+                            Spawn member
+                          </button>
+                        ) : row.canSpawn ? (
+                          <button
+                            type="button"
+                            data-testid={'agents-spawn-' + row.department.id}
+                            disabled={status !== "connected" || createAgentBusy || Boolean(createAgentBlock)}
+                            onClick={() => handleSpawnMemberForDepartment(row.department.id)}
+                            className="ui-btn-secondary ml-auto px-2 py-1 text-[11px] disabled:opacity-60"
+                          >
+                            Spawn member
+                          </button>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
                 <FleetSidebar
                   agents={filteredAgents}
                   selectedAgentId={focusedAgent?.agentId ?? state.selectedAgentId}
@@ -1838,18 +2074,38 @@ const AgentsPageScreen = () => {
       {createAgentModalOpen ? (
         <AgentCreateModal
           open={createAgentModalOpen}
-          suggestedName={suggestedCreateAgentName}
+          suggestedName={effectiveSuggestedCreateAgentName}
           busy={createAgentBusy}
           submitError={createAgentModalError}
           onClose={() => {
             if (createAgentBusy) return;
             setCreateAgentModalError(null);
             setCreateAgentModalOpen(false);
+            setPendingSpawnOrder(null);
           }}
           onSubmit={(payload) => {
             void handleCreateAgentSubmit(payload);
           }}
         />
+      ) : null}
+      {createAgentModalOpen && pendingSpawnOrder ? (
+        <div
+          className="ui-panel fixed right-4 top-4 z-[130] max-w-sm p-4 text-sm"
+          data-testid="agents-spawn-packet-banner"
+          role="status"
+        >
+          <div className="font-semibold">Spawn order</div>
+          <p className="mt-1">
+            Department: {pendingSpawnOrder.departmentId}
+          </p>
+          <p>Lead: {pendingSpawnOrder.fromLeadId}</p>
+          <p>Task: {pendingSpawnOrder.taskSummary}</p>
+          <ul className="mt-2 list-disc pl-4">
+            {pendingSpawnOrder.guidelines.map((rule) => (
+              <li key={rule}>{rule}</li>
+            ))}
+          </ul>
+        </div>
       ) : null}
       {avatarCreatorAgent ? (
         <AgentAvatarCreatorModal

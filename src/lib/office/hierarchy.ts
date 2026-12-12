@@ -94,7 +94,8 @@ const coerceNullableString = (value: unknown): string | null => {
 };
 
 // CR2-11 caps: over-cap primary ids/names drop the entry; over-cap optional
-// references (reportsTo/teamId) are nulled (invalid-safe). See officeHierarchy tests.
+// references (reportsTo/teamId/departmentId) are nulled (invalid-safe).
+// See officeHierarchy tests.
 const MAX_PROFILES = 500;
 const MAX_TEAMS = 100;
 const MAX_MEMBERS_PER_TEAM = 500;
@@ -181,6 +182,7 @@ const normalizeProfile = (
   const role = normalizeRole(value.role);
   const reportsToAgentId = coerceNullableString(value.reportsToAgentId);
   const teamId = coerceNullableString(value.teamId);
+  const departmentId = coerceNullableString(value.departmentId);
   return {
     agentId,
     role,
@@ -189,7 +191,7 @@ const normalizeProfile = (
         ? null
         : reportsToAgentId,
     teamId: isOverCap(teamId) ? null : teamId,
-    departmentId: coerceNullableString(value.departmentId),
+    departmentId: isOverCap(departmentId) ? null : departmentId,
     // Flags are recomputed from role; stored input flags are not trusted.
     ...hierarchyFlagsForRole(role),
   };
@@ -226,7 +228,7 @@ const breakReportsToCycles = (byAgentId: Record<string, AgentHierarchyProfile>) 
  * teams are seeded with DEFAULT_OFFICE_TEAMS.
  * Caps (CR2-11): max 500 profiles, 100 teams, 500 members/team; primary
  * id/name/agentId over 128 chars drop the entry, over-cap optional
- * reportsTo/teamId are nulled. memberAgentIds is derived solely from
+ * reportsTo/teamId/departmentId are nulled. memberAgentIds is derived solely from
  * normalized profiles (input lists ignored); lead/manager are untouched.
  * Profile teamId not in teams becomes null; reportsTo self/cycle becomes
  * null; dangling reportsTo to an unknown agentId is allowed (no registry).
@@ -332,4 +334,109 @@ export function teamMembers(state: OfficeHierarchyState, teamId: string): string
     }
   }
   return members;
+}
+
+/**
+ * Validated department of an agent (CR4-10, single resolver):
+ * 1. profile.departmentId when non-empty and validated — a team with
+ *    id === departmentId exists, or departmentId equals profile.teamId;
+ * 2. otherwise, when profile.teamId matches an existing team, that team's
+ *    departmentId ?? team id;
+ * 3. otherwise null — blank/unknown team never falls back to raw ids, and
+ *    a dangling departmentId (!= teamId, no such team) is rejected.
+ */
+export function departmentOfAgentId(
+  state: OfficeHierarchyState,
+  agentId: string,
+): string | null {
+  if (!state || typeof agentId !== "string") return null;
+  const id = agentId.trim();
+  if (!id) return null;
+  const profile =
+    state.byAgentId && isRecord(state.byAgentId) ? state.byAgentId[id] : undefined;
+  if (!profile) return null;
+  const teams = Array.isArray(state.teams) ? state.teams : [];
+  const departmentId = coerceNullableString(profile.departmentId);
+  const teamId = coerceNullableString(profile.teamId);
+  if (
+    departmentId &&
+    (departmentId === teamId ||
+      teams.some((team) => coerceNullableString(team?.id) === departmentId))
+  ) {
+    return departmentId;
+  }
+  if (teamId) {
+    const team = teams.find(
+      (entry) => coerceNullableString(entry?.id) === teamId,
+    );
+    if (team) {
+      return (
+        coerceNullableString(team.departmentId) ??
+        coerceNullableString(team.id)
+      );
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolved lead for a department, deterministic: the matching team's
+ * leadAgentId first, then the lexicographically smallest manager profile
+ * in the department, then the smallest lead profile there. A team matches
+ * by id (default team ids equal department ids) or by its departmentId.
+ * Profiles count as in-department via departmentOfAgentId.
+ */
+export function resolveDepartmentLeadId(
+  state: OfficeHierarchyState,
+  departmentId: string,
+): string | null {
+  if (!state || typeof departmentId !== "string") return null;
+  const deptId = departmentId.trim();
+  if (!deptId) return null;
+
+  const teams = Array.isArray(state.teams) ? state.teams : [];
+  const team =
+    teams.find((entry) => coerceNullableString(entry?.id) === deptId) ??
+    teams.find((entry) => coerceNullableString(entry?.departmentId) === deptId);
+  const teamLead = coerceNullableString(team?.leadAgentId);
+  if (teamLead) return teamLead;
+
+  const entries =
+    state.byAgentId && isRecord(state.byAgentId)
+      ? Object.entries(state.byAgentId)
+      : [];
+  const smallestForRole = (role: OfficeHierarchyRole): string | null => {
+    const ids = entries
+      .filter(
+        ([key, profile]) =>
+          Boolean(profile) &&
+          profile.role === role &&
+          departmentOfAgentId(state, profile.agentId ?? key) === deptId,
+      )
+      .map(([key, profile]) => coerceNullableString(profile.agentId) ?? key)
+      .filter((id): id is string => Boolean(id))
+      .sort();
+    return ids[0] ?? null;
+  };
+  return smallestForRole("manager") ?? smallestForRole("lead");
+}
+
+/**
+ * True when the agent is the resolved lead of the given department, or of
+ * its own department (from departmentOfAgentId) when none is given.
+ */
+export function isDepartmentLead(
+  state: OfficeHierarchyState,
+  agentId: string,
+  departmentId?: string,
+): boolean {
+  if (!state || typeof agentId !== "string") return false;
+  const id = agentId.trim();
+  if (!id) return false;
+  const deptId =
+    departmentId === undefined
+      ? departmentOfAgentId(state, id)
+      : coerceNullableString(departmentId);
+  if (!deptId) return false;
+  return resolveDepartmentLeadId(state, deptId) === id;
 }

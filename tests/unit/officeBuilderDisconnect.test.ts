@@ -119,8 +119,35 @@ describe("office builder wiring (published map consumed by /office)", () => {
     );
     // Builder-wins merge: mapped agents' old settings entries are removed,
     // unmapped agents keep settings, and no mapping falls back to settings.
+    // Current same-ref fallback (post department-seating merge): when no
+    // department desk was filled, an empty builder mapping returns the
+    // settings map itself; otherwise the merged/withDepartments map.
     expect(officeScreen).toContain("mappedAgentIds.has(agentId)");
-    expect(officeScreen).toContain("return deskAssignmentByDeskUid");
+    expect(officeScreen).toContain(
+      "mappedAgentIds.size === 0 ? deskAssignmentByDeskUid : merged",
+    );
+    expect(officeScreen).toContain("if (!filledDepartmentDesk)");
+    expect(officeScreen).toContain("return withDepartments");
+  });
+
+  it("excludes department-cluster desks from the builder available universe (CR4-03)", () => {
+    const officeScreen = readSource(
+      "src/features/office/screens/OfficeScreen.tsx",
+    );
+    const furnitureDefaults = readSource(
+      "src/features/retro-office/core/furnitureDefaults.ts",
+    );
+    expect(furnitureDefaults).toContain(
+      "export const OFFICE_DEPARTMENT_DESK_ID_PREFIX",
+    );
+    expect(officeScreen).toContain("OFFICE_DEPARTMENT_DESK_ID_PREFIX");
+    expect(officeScreen).toMatch(
+      /deskUid\.startsWith\(OFFICE_DEPARTMENT_DESK_ID_PREFIX\)/,
+    );
+    // Exclusion lives in the availableDeskIds filter, while the later
+    // department fill still consumes the dept-* desks.
+    expect(officeScreen).toContain("availableDeskIds");
+    expect(officeScreen).toContain("OFFICE_DEPARTMENT_DESK_IDS[departmentId]");
   });
 
   it("published-map fetch runs on mount, window focus, and retries after failure (CR3-10)", () => {

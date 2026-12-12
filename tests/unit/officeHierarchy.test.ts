@@ -3,9 +3,12 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_OFFICE_TEAMS,
   agentTeam,
+  departmentOfAgentId,
   hierarchyFlagsForRole,
+  isDepartmentLead,
   normalizeOfficeHierarchyState,
   profileForRole,
+  resolveDepartmentLeadId,
   teamMembers,
   type OfficeHierarchyRole,
 } from "@/lib/office/hierarchy";
@@ -313,6 +316,27 @@ describe("normalizeOfficeHierarchyState caps and derivation (CR2-11/12)", () => 
     expect(state.teams[0]?.memberAgentIds).toEqual([exactId]);
   });
 
+  it("CR4-10 over-cap departmentId (>128) is nulled like other optional refs (profile kept), exact 128 kept", () => {
+    const longDept = "d".repeat(129);
+    const exactDept = "e".repeat(128);
+    const state = normalizeOfficeHierarchyState({
+      byAgentId: {
+        over: { agentId: "over", role: "member", teamId: "agents", departmentId: longDept },
+        exact: { agentId: "exact", role: "member", departmentId: exactDept },
+      },
+      teams: [
+        { id: "agents", name: "agents" },
+        { id: exactDept, name: "exact" },
+      ],
+    });
+    expect(state.byAgentId.over?.departmentId).toBeNull();
+    expect(state.byAgentId.over?.teamId).toBe("agents");
+    expect(state.byAgentId.exact?.departmentId).toBe(exactDept);
+    // Nulled departmentId falls back to the validated team in the resolver.
+    expect(departmentOfAgentId(state, "over")).toBe("agents");
+    expect(departmentOfAgentId(state, "exact")).toBe(exactDept);
+  });
+
   it("caps at 500 profiles and 100 teams (drop-entry beyond cap)", () => {
     const byAgentId: Record<string, unknown> = {};
     for (let i = 0; i < 505; i += 1) {
@@ -510,5 +534,150 @@ describe("studio settings hierarchy seam", () => {
     const legacy = { ...settings, hierarchy: undefined };
     expect(resolveOfficeHierarchy(legacy).teams).toHaveLength(5);
     expect(resolveOfficeHierarchy(legacy).byAgentId).toEqual({});
+  });
+});
+
+describe("departmentOfAgentId / resolveDepartmentLeadId / isDepartmentLead", () => {
+  const state = normalizeOfficeHierarchyState({
+    byAgentId: {
+      "demo-lead-strategy": {
+        agentId: "demo-lead-strategy",
+        role: "lead",
+        teamId: "strategy",
+      },
+      "demo-lead-architecture": {
+        agentId: "demo-lead-architecture",
+        role: "lead",
+        departmentId: "architecture",
+      },
+      mgrB: { agentId: "mgrB", role: "manager", teamId: "agents", departmentId: "agents" },
+      mgrA: { agentId: "mgrA", role: "manager", departmentId: "agents" },
+      leadAgents: { agentId: "leadAgents", role: "lead", departmentId: "agents" },
+      memberCross: {
+        agentId: "memberCross",
+        role: "member",
+        teamId: "architecture",
+        departmentId: "verification",
+      },
+      plainMember: { agentId: "plainMember", role: "member" },
+    },
+    teams: [
+      { id: "strategy", name: "strategy", leadAgentId: "demo-lead-strategy" },
+      { id: "architecture", name: "architecture" },
+      { id: "agents", name: "agents" },
+      { id: "verification", name: "verification", leadAgentId: "demo-lead-verification" },
+    ],
+  });
+
+  it("prefers profile departmentId over teamId, falls back to teamId, else null", () => {
+    expect(departmentOfAgentId(state, "memberCross")).toBe("verification");
+    expect(departmentOfAgentId(state, "demo-lead-strategy")).toBe("strategy");
+    expect(departmentOfAgentId(state, "demo-lead-architecture")).toBe("architecture");
+    expect(departmentOfAgentId(state, "plainMember")).toBeNull();
+    expect(departmentOfAgentId(state, "nobody")).toBeNull();
+    expect(departmentOfAgentId(state, "  ")).toBeNull();
+  });
+
+  it("CR4-10 validated departmentId wins over team fallback (existing team id, or departmentId === teamId)", () => {
+    const raw = {
+      byAgentId: {
+        cross: profileForRole("cross", "member", { teamId: "t1", departmentId: "agents" }),
+        selfDept: profileForRole("selfDept", "member", {
+          teamId: "ghost-team",
+          departmentId: "ghost-team",
+        }),
+      },
+      teams: [
+        { id: "t1", name: "T1", leadAgentId: null, managerAgentId: null, memberAgentIds: [], departmentId: "experience" },
+        { id: "agents", name: "agents", leadAgentId: null, managerAgentId: null, memberAgentIds: [], departmentId: "agents" },
+      ],
+    };
+    expect(departmentOfAgentId(raw, "cross")).toBe("agents");
+    // departmentId === teamId validates even when no such team exists.
+    expect(departmentOfAgentId(raw, "selfDept")).toBe("ghost-team");
+  });
+
+  it("CR4-10 dangling departmentId (!= teamId, no such team) rejected: falls back to valid team, else null", () => {
+    const raw = {
+      byAgentId: {
+        withTeam: profileForRole("withTeam", "member", { teamId: "t1", departmentId: "ghost-dept" }),
+        noTeam: profileForRole("noTeam", "member", { departmentId: "ghost-dept" }),
+        ghostTeam: profileForRole("ghostTeam", "member", {
+          teamId: "ghost-team",
+          departmentId: "ghost-dept",
+        }),
+      },
+      teams: [
+        { id: "t1", name: "T1", leadAgentId: null, managerAgentId: null, memberAgentIds: [], departmentId: "agents" },
+      ],
+    };
+    expect(departmentOfAgentId(raw, "withTeam")).toBe("agents");
+    expect(departmentOfAgentId(raw, "noTeam")).toBeNull();
+    expect(departmentOfAgentId(raw, "ghostTeam")).toBeNull();
+  });
+
+  it("CR4-10 dangling or blank teamId returns null (no raw teamId fallback)", () => {
+    const raw = {
+      byAgentId: {
+        dangling: profileForRole("dangling", "member", { teamId: "ghost-team" }),
+        blank: { ...profileForRole("blank", "member"), teamId: "  ", departmentId: " " },
+      },
+      teams: DEFAULT_OFFICE_TEAMS.map((t) => ({ ...t, memberAgentIds: [...t.memberAgentIds] })),
+    };
+    expect(departmentOfAgentId(raw, "dangling")).toBeNull();
+    expect(departmentOfAgentId(raw, "blank")).toBeNull();
+  });
+
+  it("CR4-10 team.departmentId preferred over team.id in fallback; team.id when team has no departmentId", () => {
+    const raw = {
+      byAgentId: {
+        viaT1: profileForRole("viaT1", "member", { teamId: "t1" }),
+        viaT2: profileForRole("viaT2", "member", { teamId: "t2" }),
+      },
+      teams: [
+        { id: "t1", name: "T1", leadAgentId: null, managerAgentId: null, memberAgentIds: [], departmentId: "agents" },
+        { id: "t2", name: "T2", leadAgentId: null, managerAgentId: null, memberAgentIds: [], departmentId: null },
+      ],
+    };
+    expect(departmentOfAgentId(raw, "viaT1")).toBe("agents");
+    expect(departmentOfAgentId(raw, "viaT2")).toBe("t2");
+  });
+
+  it("resolves team leadAgentId first, even without a profile", () => {
+    expect(resolveDepartmentLeadId(state, "strategy")).toBe("demo-lead-strategy");
+    expect(resolveDepartmentLeadId(state, "verification")).toBe("demo-lead-verification");
+  });
+
+  it("falls back to the smallest manager profile, then the smallest lead profile", () => {
+    // agents stack: mgrB inserted before mgrA, but sorted ids pick mgrA
+    // over both mgrB and the lead profile leadAgents.
+    expect(resolveDepartmentLeadId(state, "agents")).toBe("mgrA");
+    // architecture: no team lead, no manager profile, one lead profile.
+    expect(resolveDepartmentLeadId(state, "architecture")).toBe("demo-lead-architecture");
+  });
+
+  it("matches a team by departmentId when its id differs", () => {
+    const custom = normalizeOfficeHierarchyState({
+      byAgentId: {},
+      teams: [{ id: "t-arch", name: "T", departmentId: "architecture", leadAgentId: "lead-x" }],
+    });
+    expect(resolveDepartmentLeadId(custom, "architecture")).toBe("lead-x");
+  });
+
+  it("returns null for unknown or blank departments", () => {
+    expect(resolveDepartmentLeadId(state, "no-such-dept")).toBeNull();
+    expect(resolveDepartmentLeadId(state, "  ")).toBeNull();
+  });
+
+  it("isDepartmentLead infers the department and honors an explicit one", () => {
+    expect(isDepartmentLead(state, "demo-lead-strategy")).toBe(true);
+    expect(isDepartmentLead(state, "mgrA")).toBe(true);
+    expect(isDepartmentLead(state, "mgrA", "agents")).toBe(true);
+    expect(isDepartmentLead(state, "leadAgents", "agents")).toBe(false);
+    expect(isDepartmentLead(state, "mgrA", "strategy")).toBe(false);
+    expect(isDepartmentLead(state, "demo-lead-verification", "verification")).toBe(true);
+    expect(isDepartmentLead(state, "plainMember")).toBe(false);
+    expect(isDepartmentLead(state, "nobody")).toBe(false);
+    expect(isDepartmentLead(state, "  ")).toBe(false);
   });
 });

@@ -429,6 +429,54 @@ export const createStarterOfficeMap = (params: {
       ],
     },
   };
+  // Department zones (experience): desk_zone is a supported generic zone
+  // kind with a name, so these need no renderer or normalizer changes.
+  // Starter zones are labels only: rectangles approximate department
+  // areas, capacity (4) matches the 3D cluster size, but they are not
+  // the same coordinates/map as the 3D department desk clusters.
+  const departmentZone = (
+    departmentId: string,
+    name: string,
+    points: OfficeZone["shape"]["points"],
+  ): OfficeZone => ({
+    id: "zone_dept_" + departmentId,
+    type: "desk_zone",
+    name: name + " Department",
+    shape: { points },
+    capacity: 4,
+  });
+  const departmentZones: OfficeZone[] = [
+    departmentZone("strategy", "Strategy", [
+      { x: 120, y: 270 },
+      { x: 380, y: 270 },
+      { x: 380, y: 400 },
+      { x: 120, y: 400 },
+    ]),
+    departmentZone("architecture", "Architecture", [
+      { x: 400, y: 270 },
+      { x: 660, y: 270 },
+      { x: 660, y: 400 },
+      { x: 400, y: 400 },
+    ]),
+    departmentZone("agents", "Agents", [
+      { x: 680, y: 270 },
+      { x: 980, y: 270 },
+      { x: 980, y: 400 },
+      { x: 680, y: 400 },
+    ]),
+    departmentZone("experience", "Experience", [
+      { x: 120, y: 550 },
+      { x: 500, y: 550 },
+      { x: 500, y: 780 },
+      { x: 120, y: 780 },
+    ]),
+    departmentZone("verification", "Verification", [
+      { x: 520, y: 550 },
+      { x: 980, y: 550 },
+      { x: 980, y: 780 },
+      { x: 520, y: 780 },
+    ]),
+  ];
 
   return {
     ...base,
@@ -537,6 +585,7 @@ export const createStarterOfficeMap = (params: {
       loungeZone,
       coffeeZone,
       gameZone,
+      ...departmentZones,
     ],
     lights: [
       {
